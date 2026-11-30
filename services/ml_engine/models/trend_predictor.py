@@ -7,6 +7,7 @@ and magnitude forecasting over 1d, 5d, and 21d horizons.
 from typing import Dict, Any, Tuple, Optional
 import os
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn as nn
 import torch.optim as optim
