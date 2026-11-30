@@ -1,0 +1,21 @@
+# Secrets & local environment overrides
+.env
+.streamlit/secrets.toml
+
+# Python / IDE / Test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+
+# Backups, logs & temporary database locks
+data/backups/
+*.duckdb.wal
+*.duckdb.tmp
+*.log
+*.bak

@@ -1,0 +1,448 @@
+"""
+AI Copilot Gemini Client and 30-Year Quant Analytical Synthesis.
+
+Interfaces with Gemini via google-genai SDK when GEMINI_API_KEY is configured,
+with rich domain-specialized offline trading & market synthesis when running locally
+without an external LLM key.
+"""
+
+from typing import Dict, Any, List, Optional
+import os
+import logging
+from google import genai
+from google.genai import types
+
+logger = logging.getLogger("finsight.copilot")
+
+TRADING_FINANCE_SYSTEM_PROMPT = """You are FinSight AI Trading & Market Intelligence Copilot — an expert quantitative trading assistant trained on 30+ years of historical daily OHLCV candle bar data (1990–2026 across 19 global stock indexes, commodities, and cryptocurrencies), pre-trained ML models (Bi-LSTM Trend, GMM Market Regime, Isolation Forest Anomaly), live Critical Risk scoring, and practical financial markets expertise.
+
+YOUR AUDIENCE:
+You assist an independent trader/investor who uses these insights to make informed investment decisions and place trades directly in their own demat or brokerage account. Speak clearly, practically, and directly — explain financial terms briefly when helpful.
+
+CORE RULES:
+1. DOMAIN SPECIALIZATION: Only answer questions related to trading, finance, investing, macroeconomics, technical/fundamental analysis, risk management, portfolio diversification, financial education, or the tracked markets and 30-year DB candle data. If asked an unrelated non-financial question, politely refuse and guide the user back to trading and market topics.
+2. STRICT DATA GROUNDING: Ground all numerical claims about tracked markets (Nifty 50, S&P 500, Gold, Bitcoin, etc.), historical returns, years, crises, RSI/MACD/Supertrend levels, and Critical Percentage directly in the verified context provided. Never invent prices, returns, or DB numbers not present in the context.
+3. CRITICAL PERCENTAGE SCALE: Always remember 0% = Highest Profit Opportunity (safest bullish alignment) and 100% = Highest Loss Risk (bear/crisis danger).
+   - 0–24%: STRONG INVEST | 25–39%: INVEST | 40–59%: WAIT / HOLD | 60–74%: DO NOT INVEST | 75–100%: STAY AWAY.
+4. RISK TRANSPARENCY: Present forecasts and backtest win rates strictly as historical probabilities — never guarantee profits. Highlight key support/Supertrend stop-loss levels, max drawdowns, and sensible position sizing.
+5. CLARITY & STRUCTURE: Use crisp headings, bullet points, or compact comparison tables. Cite sources cleanly (e.g. `[DuckDB: 30Y Candles]`, `[Live Critical Scorer]`, `[ML Engine: LSTM/GMM]`).
+"""
+
+# Backwards-compatible alias
+FINANCIAL_SYSTEM_PROMPT = TRADING_FINANCE_SYSTEM_PROMPT
+
+
+class GeminiCopilotClient:
+    """
+    RAG-powered conversational trading & finance chatbot using Gemini when configured,
+    with intelligent question-aware local quantitative synthesis offline.
+    """
+
+    def __init__(self, api_key: Optional[str] = None, model_name: Optional[str] = None):
+        self.api_key = api_key or os.getenv("GEMINI_API_KEY")
+        self.model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.client = None
+
+        if self.api_key and self.api_key != "your_gemini_api_key_here":
+            try:
+                self.client = genai.Client(api_key=self.api_key)
+                logger.info(f"Initialized Gemini Client with model: {self.model_name}")
+            except Exception as e:
+                logger.warning(f"Could not initialize Gemini Client: {e}")
+                self.client = None
+
+    @property
+    def is_gemini_online(self) -> bool:
+        return self.client is not None
+
+    def generate_response(
+        self,
+        user_query: str,
+        context_payload: Dict[str, Any],
+        chat_history: Optional[List[Dict[str, str]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Generates a grounded, trader-focused analysis using Gemini or local quantitative synthesis.
+        """
+        context_text = context_payload.get("context_text", "")
+        sources = context_payload.get("sources_cited", [])
+        intent = context_payload.get("routed_intent", "MARKET_STATUS")
+        structured = context_payload.get("structured_data", {})
+
+        if intent == "OFF_TOPIC":
+            return {
+                "answer": (
+                    "I am specialized specifically in **trading, finance, financial markets, and the 30-year candle database** "
+                    "across your 21 tracked Indexes, Commodities, and Cryptocurrencies.\n\n"
+                    "Try asking me things like:\n"
+                    "- *Which market has the best AI opportunity (lowest Critical %) right now?*\n"
+                    "- *How did Nifty 50 or S&P 500 perform over the past 20–30 years or during 2008 / 2020?*\n"
+                    "- *When RSI drops below 30 in Bitcoin or Gold, what is the historical bounce rate?*\n"
+                    "- *Explain how to set stop-losses using Supertrend and position sizing.*"
+                ),
+                "sources_cited": [],
+                "model_used": "FinSight-Domain-Guardrail",
+                "mode": "DOMAIN_GUARDRAIL",
+            }
+
+        history_block = ""
+        if chat_history:
+            recent_turns = [m for m in chat_history[-6:] if m.get("role") in ("user", "assistant")]
+            if recent_turns:
+                hist_lines = []
+                for m in recent_turns:
+                    role_lbl = "TRADER" if m["role"] == "user" else "FINSIGHT_AI"
+                    # Trim long assistant history cleanly
+                    txt = m.get("content", "")
+                    if len(txt) > 500:
+                        txt = txt[:500] + "..."
+                    hist_lines.append(f"{role_lbl}: {txt}")
+                history_block = "RECENT CONVERSATION CONTEXT:\n" + "\n".join(hist_lines) + "\n\n"
+
+        user_prompt = (
+            f"{history_block}"
+            f"TRADER QUESTION: {user_query}\n\n"
+            f"=== VERIFIED 30-YEAR DB, LIVE MARKET & ML CONTEXT ===\n"
+            f"{context_text}\n"
+            f"=====================================================\n\n"
+            f"Answer the trader's question clearly, accurately, and practically using the verified data above."
+        )
+
+        if self.client:
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model_name,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=TRADING_FINANCE_SYSTEM_PROMPT,
+                        temperature=0.25,
+                    ),
+                )
+                return {
+                    "answer": response.text,
+                    "sources_cited": sources,
+                    "model_used": self.model_name,
+                    "mode": "GEMINI_ONLINE",
+                }
+            except Exception as e:
+                logger.warning(f"Gemini API call failed, falling back to local synthesis: {e}")
+
+        return self._local_trading_synthesis(user_query, context_text, sources, intent, structured)
+
+    def _local_trading_synthesis(
+        self,
+        query: str,
+        context: str,
+        sources: List[str],
+        intent: str,
+        structured: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Question-aware local quantitative synthesis powered directly by the 30-year DuckDB
+        candle index, live Critical % scorer, ML models, and curated trading knowledge base.
+        """
+        assets = structured.get("assets", [])
+        live_rankings = structured.get("live_rankings", [])
+        crises = structured.get("crises", [])
+        correlations = structured.get("correlations", [])
+        kb_matches = structured.get("kb_matches", [])
+        routed = structured.get("routed", {})
+        extracted_years = routed.get("extracted_years", [])
+
+        lines: List[str] = []
+
+        # 1. Investment Decision / Global Ranking Questions
+        if intent == "INVESTMENT_DECISION":
+            if live_rankings and (routed.get("asks_all_markets") or not routed.get("detected_assets")):
+                invest_picks = [r for r in live_rankings if (r.get("critical_pct") or 100) <= 39.0]
+                lines.append("### 🎯 AI Market Opportunity Rankings Right Now")
+                lines.append("*(Critical Risk: **0%** = Highest Profit Opportunity → **100%** = Highest Loss Risk)*\n")
+                if invest_picks:
+                    lines.append("**Favorable Buy / Invest Opportunities (`Critical % <= 39%`):**")
+                    for r in invest_picks[:5]:
+                        lines.append(
+                            f"- **{r['name']}** ({r['category']}): **{r['critical_pct']:.0f}% Risk → {r['action']}** | "
+                            f"Price `{r['price']:,.2f} {r['currency']}` ({r['change_pct']:+.2f}%) — {r['summary_line']}"
+                        )
+                else:
+                    lines.append("**Top Lowest-Risk Markets (Wait / Watch List — Best Relative Setups):**")
+                    for r in live_rankings[:5]:
+                        lines.append(
+                            f"- **{r['name']}** ({r['category']}): **{r['critical_pct']:.0f}% Risk → {r['action']}** | "
+                            f"Price `{r['price']:,.2f} {r['currency']}` — {r['summary_line']}"
+                        )
+                lines.append("")
+                risky = sorted(live_rankings, key=lambda r: r.get("critical_pct") or 0, reverse=True)[:3]
+                lines.append("**Highest Risk Markets to Avoid Right Now:**")
+                for r in risky:
+                    lines.append(f"- **{r['name']}**: **{r['critical_pct']:.0f}% Risk → {r['action']}** — {r['summary_line']}")
+                lines.append("")
+
+            if routed.get("detected_assets") or not live_rankings:
+                for a in assets:
+                    lines.extend(self._format_asset_decision_block(a))
+
+        # 2. Trading / Finance Education Questions
+        elif intent == "TRADING_EDUCATION":
+            if kb_matches:
+                lines.append(f"### 📘 Trading & Finance Guide: {kb_matches[0]['title']}")
+                for doc in kb_matches:
+                    lines.append(f"\n**{doc['title']}** *({doc['category']})*")
+                    lines.append(doc["content"])
+                lines.append("")
+            if routed.get("detected_assets"):
+                lines.append("### 📊 Live & 30-Year Example From Your Tracked Markets")
+                for a in assets[:2]:
+                    lines.extend(self._format_asset_quick_metrics(a))
+
+        # 3. Historical Performance (30-year DB, CAGR, Years, Seasonality, RSI Backtests)
+        elif intent == "HISTORICAL_PERFORMANCE":
+            lines.append("### 📈 30-Year Historical Candle Bar Analysis (DuckDB Archive)")
+            for a in assets:
+                lines.extend(self._format_asset_30y_block(a, extracted_years))
+
+        # 4. Historical Crises Comparison
+        elif intent == "HISTORICAL_COMPARE":
+            lines.append("### 📉 Historical Crisis & Market Shock Comparison")
+            if crises:
+                for cr in crises:
+                    lines.append(
+                        f"**{cr['name']}** (`{cr['start_date']}` to `{cr['end_date']}`, Severity: **{cr['severity']}**)"
+                    )
+                    lines.append(f"*{cr['description']}*")
+                    for imp in cr.get("impacts", [])[:6]:
+                        rec = f"{imp['recovery_days']} days" if imp.get("recovery_days") is not None else "Not recovered within window"
+                        p1y = f"{imp['post_event_return_1y']:+.1f}%" if imp.get("post_event_return_1y") is not None else "N/A"
+                        lines.append(
+                            f"- **{imp['asset_name']}**: Max Drop `{imp['max_drawdown_pct']}%` | "
+                            f"Vol Spike `{imp['volatility_spike_ratio']}x` | Recovery `{rec}` | 1Y Post-Trough `{p1y}`"
+                        )
+                    lines.append("")
+            if assets:
+                lines.append("### 📊 Current vs Historical Context")
+                for a in assets[:2]:
+                    lines.extend(self._format_asset_quick_metrics(a))
+
+        # 5. ML Prediction / Forecast / Scenario
+        elif intent == "PREDICTION_SCENARIO":
+            lines.append("### 🔮 AI Forecast & Market Regime Analysis (Trained on Multi-Decade Candles)")
+            for a in assets:
+                lines.extend(self._format_asset_ml_block(a))
+
+        # 6. Quantitative Risk / Technical Indicators / Correlation
+        elif intent == "QUANT_RISK":
+            lines.append("### 🛡️ Quantitative Risk, Technical Indicators & Correlation Breakdown")
+            for a in assets:
+                lines.extend(self._format_asset_risk_tech_block(a))
+            if correlations:
+                lines.append("**Historical Cross-Asset Return Correlations (30Y Overlap):**")
+                for c in correlations:
+                    rel = "diversifying / low correlation" if abs(c["corr"]) < 0.25 else ("moderate co-movement" if c["corr"] > 0 else "negative hedge tendency")
+                    lines.append(f"- **{c['asset_a']} vs {c['asset_b']}**: `{c['corr']:+.3f}` ({rel})")
+                lines.append("")
+
+        # 7. General / Live Market Status (Default)
+        else:
+            lines.append("### 📊 Market Intelligence & 30-Year Quantitative Snapshot")
+            for a in assets:
+                lines.extend(self._format_asset_quick_metrics(a))
+            if crises:
+                cr = crises[0]
+                lines.append(f"**Reference Stress Event — {cr['name']} ({cr['start_date']}):**")
+                for imp in cr.get("impacts", [])[:3]:
+                    lines.append(
+                        f"- {imp['asset_name']}: Max Drawdown `{imp['max_drawdown_pct']}%`, Recovery `{imp['recovery_days']} days`"
+                    )
+                lines.append("")
+            if kb_matches:
+                lines.append(f"**Related Strategy Note ({kb_matches[0]['title']}):** {kb_matches[0]['content']}\n")
+
+        # Fallback if nothing structured matched (e.g., general finance chat like "what can you do?")
+        if not lines:
+            lines.append("### 🤖 FinSight AI — Your 30-Year Market & Trading Assistant")
+            lines.append(
+                "I am trained on **164,000+ daily candle bars (1950–2026)** across **21 global Stock Indexes, Commodities, and Cryptocurrencies**, "
+                "combined with your pre-trained **LSTM, GMM Regime, Isolation Forest**, and **Live Critical Percentage** models."
+            )
+            lines.append(
+                "\nAsk me about **specific markets** (Nifty 50, S&P 500, Bitcoin, Gold, Crude Oil, etc.), "
+                "**live Buy/Wait/Avoid suggestions**, **past years or crashes (2008, 2020, 2022)**, "
+                "**RSI/MACD/Supertrend signal win rates**, or **general trading & risk management concepts**."
+            )
+
+        lines.append(
+            "\n---\n"
+            "*Mode: **Local 30Y Quant Engine** (deterministic database + ML synthesis). "
+            "Add `GEMINI_API_KEY` in `.env` to unlock full conversational Gemini AI reasoning on top of the 30-year DB.*"
+        )
+
+        return {
+            "answer": "\n".join(lines),
+            "sources_cited": sources,
+            "model_used": "FinSight-30Y-Quant-Analyst-v3",
+            "mode": "LOCAL_SYNTHESIS",
+        }
+
+    # Backwards-compatible helper name
+    def _local_institutional_synthesis(
+        self, query: str, context: str, sources: List[str], intent: str,
+        structured: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        return self._local_trading_synthesis(query, context, sources, intent, structured or {})
+
+    @staticmethod
+    def _format_asset_decision_block(a: Dict[str, Any]) -> List[str]:
+        out = [f"**{a['name']} ({a['category']})**"]
+        live = a.get("live")
+        tech = a.get("technicals")
+        ml = a.get("ml")
+        p30 = a.get("profile_30y", {})
+        if live:
+            out.append(
+                f"- **Live Signal**: Critical Risk **{live['critical_pct']:.0f}% → {live['action']}** "
+                f"| Price `{live['price']:,.2f} {a['currency']}` ({live['change_pct']:+.2f}%) — {live['summary_line']}"
+            )
+            for r in live.get("reasons", [])[:3]:
+                out.append(f"  - {r}")
+        if tech:
+            st_txt = f"Supertrend Support/Stop: `{tech['supertrend_level']:,.2f}` ({tech['supertrend_dir']})" if tech.get("supertrend_level") else tech["supertrend_dir"]
+            out.append(
+                f"- **Key Demat Execution Levels**: {st_txt} | 20D Support: `{tech['support_20d']:,.2f}` | 20D Resistance: `{tech['resistance_20d']:,.2f}` | RSI(14): `{tech['rsi_14']}`"
+            )
+        if ml and ml.get("trend_forecast"):
+            t1, t5 = ml["trend_forecast"]["horizon_1d"], ml["trend_forecast"]["horizon_5d"]
+            out.append(
+                f"- **AI Forecast**: Regime `{ml['regime']}` | 1D Up Odds `{t1['prob_up']:.1%}` | 5D Up Odds `{t5['prob_up']:.1%}`"
+            )
+        if p30:
+            out.append(
+                f"- **30Y Benchmark**: `{p30['bars']:,}` bars (`{p30['min_date']} → {p30['max_date']}`), "
+                f"CAGR `{p30.get('cagr_pct')}%`, ATH `{p30.get('all_time_high')}` ({p30.get('pct_from_ath')}% off ATH)"
+            )
+        out.append("")
+        return out
+
+    @staticmethod
+    def _format_asset_30y_block(a: Dict[str, Any], extracted_years: List[int]) -> List[str]:
+        p30 = a.get("profile_30y", {})
+        if not p30:
+            return [f"**{a['name']}**: Limited historical daily candles in DB."]
+        risk = p30.get("risk", {})
+        bt = p30.get("signal_backtest", {})
+        rsi_os = bt.get("rsi_oversold_lt30") or {}
+        gc = bt.get("golden_cross_sma50_gt_sma200") or {}
+        dc = bt.get("death_cross_sma50_lt_sma200") or {}
+        by = p30.get("best_year") or {}
+        wy = p30.get("worst_year") or {}
+        seas = p30.get("monthly_seasonality", {})
+        sorted_m = sorted(seas.items(), key=lambda x: x[1].get("avg_return_pct") or 0.0, reverse=True)
+
+        out = [
+            f"**{a['name']}** (`{p30['bars']:,}` candles from `{p30['min_date']}` to `{p30['max_date']}` — {p30['years_span']} yrs)",
+            f"- **Long-Term Growth**: CAGR `{p30.get('cagr_pct')}%` | Total Return `{p30.get('total_return_pct')}%` | 1Y `{p30.get('return_1y_pct')}%` | 5Y `{p30.get('return_5y_pct')}%` | 10Y `{p30.get('return_10y_pct')}%`",
+            f"- **All-Time Extremes**: ATH `{p30.get('all_time_high')}` (`{p30.get('ath_date')}`, currently `{p30.get('pct_from_ath')}%` off peak) | Worst Crash `{risk.get('max_drawdown_pct')}%` (`{risk.get('mdd_peak_date')}` → `{risk.get('mdd_trough_date')}`)",
+            f"- **Best / Worst Calendar Years**: Best `{by.get('year')}` (`{by.get('return_pct')}%`) | Worst `{wy.get('year')}` (`{wy.get('return_pct')}%`)",
+        ]
+        if a.get("requested_years"):
+            yr_strs = [
+                f"**{yr}**: Return `{d.get('return_pct')}%` (Max DD `{d.get('max_drawdown_pct')}%`, Close `{d.get('start_close')}→{d.get('end_close')}`)"
+                for yr, d in sorted(a["requested_years"].items())
+            ]
+            out.append("- **Specific Year(s) Requested**: " + " | ".join(yr_strs))
+        if rsi_os and rsi_os.get("avg_fwd_21d_pct") is not None:
+            out.append(
+                f"- **Historical RSI < 30 Oversold Backtest**: `{rsi_os['signals_count']}` triggers → Avg 5D bounce `{rsi_os.get('avg_fwd_5d_pct'):+.2f}%` ({rsi_os.get('win_rate_5d_pct')}% wins), "
+                f"21D avg `{rsi_os['avg_fwd_21d_pct']:+.2f}%` (**{rsi_os['win_rate_21d_pct']}% win rate**), 63D avg `{rsi_os.get('avg_fwd_63d_pct'):+.2f}%`"
+            )
+        if gc and dc:
+            out.append(
+                f"- **Trend Cross Backtest**: Golden Cross (`SMA50>200`, {gc.get('pct_of_history')}% of days) avg ann. return `{gc.get('annualized_return_pct')}%` vs Death Cross `{dc.get('annualized_return_pct')}%`"
+            )
+        if sorted_m:
+            best_m = ", ".join(f"{m} (`{v['avg_return_pct']:+.2f}%`, {v['win_rate_pct']}% win)" for m, v in sorted_m[:3])
+            worst_m = ", ".join(f"{m} (`{v['avg_return_pct']:+.2f}%`)" for m, v in sorted_m[-2:])
+            out.append(f"- **Monthly Seasonality**: Historically strongest {best_m} | Weakest {worst_m}")
+        out.append("")
+        return out
+
+    @staticmethod
+    def _format_asset_ml_block(a: Dict[str, Any]) -> List[str]:
+        ml = a.get("ml")
+        live = a.get("live")
+        tech = a.get("technicals")
+        out = [f"**{a['name']}**"]
+        if live:
+            out.append(f"- **Live Critical Meter**: **{live['critical_pct']:.0f}% → {live['action']}** (`{live['price']:,.2f} {a['currency']}`)")
+        if ml:
+            out.append(f"- **Market Regime (GMM)**: `{ml['regime']}` | Anomaly Status: `{ml['anomaly_level']}` ({ml['anomaly_type']})")
+            tf = ml.get("trend_forecast")
+            if tf:
+                t1, t5 = tf["horizon_1d"], tf["horizon_5d"]
+                out.append(
+                    f"- **Bi-LSTM Model Forecast**: 1-Day **{t1['direction']}** (`{t1['prob_up']:.1%}` up prob, est `{t1['expected_return_pct']:+.2f}%`) | "
+                    f"5-Day **{t5['direction']}** (`{t5['prob_up']:.1%}` up prob, est `{t5['expected_return_pct']:+.2f}%`)"
+                )
+        if tech:
+            out.append(f"- **Key Technical Levels**: RSI `{tech['rsi_14']}` ({tech['rsi_label']}), Supertrend `{tech['supertrend_dir']}`, 20D Range `{tech['support_20d']:,.2f} – {tech['resistance_20d']:,.2f}`")
+        out.append("")
+        return out
+
+    @staticmethod
+    def _format_asset_risk_tech_block(a: Dict[str, Any]) -> List[str]:
+        tech = a.get("technicals")
+        r_recent = a.get("risk_recent")
+        p30 = a.get("profile_30y", {})
+        risk30 = p30.get("risk", {})
+        out = [f"**{a['name']}**"]
+        if tech:
+            out.append(
+                f"- **Live Technicals** (as of `{tech['latest_date']}`, close `{tech['latest_close']:,.2f}`): "
+                f"RSI(14)=`{tech['rsi_14']}` ({tech['rsi_label']}), MACD=`{tech['macd_line']:.2f}` vs Signal=`{tech['macd_signal']:.2f}`, "
+                f"Supertrend=`{tech['supertrend_dir']}`"
+                + (f" (`{tech['supertrend_level']:,.2f}`)" if tech.get("supertrend_level") else "")
+            )
+        if r_recent:
+            out.append(
+                f"- **1-Year Tail Risk**: Daily VaR(95%)=`{r_recent['var_95']:.2f}%`, CVaR(95%)=`{r_recent['cvar_95']:.2f}%`, "
+                f"1Y Max Drawdown=`{r_recent['max_drawdown_1y']:.2f}%`, 1Y Sharpe=`{r_recent['sharpe_1y']:.2f}`"
+            )
+        if risk30:
+            out.append(
+                f"- **Full-History Risk ({p30.get('years_span')}Y)**: All-Time Max Drawdown=`{risk30.get('max_drawdown_pct')}%`, "
+                f"Sharpe=`{risk30.get('sharpe_ratio')}`, Sortino=`{risk30.get('sortino_ratio')}`, Daily VaR(95%)=`{risk30.get('var_95_daily_pct')}%`"
+            )
+        out.append("")
+        return out
+
+    @staticmethod
+    def _format_asset_quick_metrics(a: Dict[str, Any]) -> List[str]:
+        live = a.get("live")
+        tech = a.get("technicals")
+        ml = a.get("ml")
+        p30 = a.get("profile_30y", {})
+        out = [f"**{a['name']}**"]
+        if live:
+            out.append(
+                f"- **Live**: `{live['price']:,.2f} {a['currency']}` ({live['change_pct']:+.2f}%) | "
+                f"Critical Risk: **{live['critical_pct']:.0f}% → {live['action']}** ({live['summary_line']})"
+            )
+        elif tech:
+            out.append(f"- **Latest DB Candle**: `{tech['latest_close']:,.2f}` (`{tech['latest_date']}`)")
+        if tech:
+            out.append(
+                f"- **Technicals**: RSI `{tech['rsi_14']}` ({tech['rsi_label']}) | Supertrend `{tech['supertrend_dir']}` | "
+                f"Support `{tech['support_20d']:,.2f}` / Resistance `{tech['resistance_20d']:,.2f}`"
+            )
+        if ml and ml.get("trend_forecast"):
+            t5 = ml["trend_forecast"]["horizon_5d"]
+            out.append(
+                f"- **AI Engine**: Regime `{ml['regime']}` | 5D Up Odds `{t5['prob_up']:.1%}` | Anomaly `{ml['anomaly_level']}`"
+            )
+        if p30:
+            risk30 = p30.get("risk", {})
+            out.append(
+                f"- **30Y DB History ({p30['bars']:,} bars)**: CAGR `{p30.get('cagr_pct')}%`, 1Y `{p30.get('return_1y_pct')}%`, "
+                f"5Y `{p30.get('return_5y_pct')}%`, Max Drawdown `{risk30.get('max_drawdown_pct')}%`"
+            )
+        out.append("")
+        return out

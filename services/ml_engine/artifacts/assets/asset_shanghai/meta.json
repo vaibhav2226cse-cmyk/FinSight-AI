@@ -1,0 +1,11 @@
+{
+  "trained_rows": 7123,
+  "trained_until": "2026-11-26",
+  "epochs": 6,
+  "oos_accuracy_1d": 50.62,
+  "oos_accuracy_5d": 52.02,
+  "input_dim": 22,
+  "asset_id": "asset_shanghai",
+  "seq_len": 21,
+  "saved_at": "2026-11-27T15:59:05.609992"
+}

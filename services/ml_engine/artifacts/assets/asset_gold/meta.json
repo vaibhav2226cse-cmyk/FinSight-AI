@@ -1,0 +1,11 @@
+{
+  "trained_rows": 6586,
+  "trained_until": "2026-11-25",
+  "epochs": 6,
+  "oos_accuracy_1d": 53.27,
+  "oos_accuracy_5d": 53.99,
+  "input_dim": 22,
+  "asset_id": "asset_gold",
+  "seq_len": 21,
+  "saved_at": "2026-11-27T15:49:04.719698"
+}

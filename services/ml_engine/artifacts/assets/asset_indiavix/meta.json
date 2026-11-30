@@ -1,0 +1,11 @@
+{
+  "trained_rows": 4591,
+  "trained_until": "2026-11-30",
+  "epochs": 8,
+  "oos_accuracy_1d": 53.1,
+  "oos_accuracy_5d": 54.85,
+  "input_dim": 22,
+  "asset_id": "asset_indiavix",
+  "seq_len": 21,
+  "saved_at": "2026-11-30T14:48:45.463202"
+}

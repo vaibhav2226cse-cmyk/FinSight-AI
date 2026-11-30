@@ -1,0 +1,11 @@
+{
+  "trained_rows": 2422,
+  "trained_until": "2026-11-26",
+  "epochs": 6,
+  "oos_accuracy_1d": 51.31,
+  "oos_accuracy_5d": 44.66,
+  "input_dim": 22,
+  "asset_id": "asset_sol",
+  "seq_len": 21,
+  "saved_at": "2026-11-27T15:50:42.917144"
+}

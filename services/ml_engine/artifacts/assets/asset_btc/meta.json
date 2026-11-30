@@ -1,0 +1,11 @@
+{
+  "trained_rows": 4454,
+  "trained_until": "2026-11-26",
+  "epochs": 6,
+  "oos_accuracy_1d": 50.67,
+  "oos_accuracy_5d": 51.03,
+  "input_dim": 22,
+  "asset_id": "asset_btc",
+  "seq_len": 21,
+  "saved_at": "2026-11-27T15:50:05.582438"
+}

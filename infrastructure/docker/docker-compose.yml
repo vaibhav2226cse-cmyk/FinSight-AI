@@ -1,0 +1,103 @@
+# FinSight AI Production Compose Stack
+# Note: Embedded DuckDB supports a single RW writer process at a time;
+# for multi-container deployment, configure services against timescaledb + redis.
+version: '3.9'
+
+services:
+  # ============================================================
+  # Core API Gateway (FastAPI)
+  # ============================================================
+  api-gateway:
+    build:
+      context: ../../
+      dockerfile: services/api_gateway/Dockerfile
+    container_name: finsight-api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../../data:/app/data
+    environment:
+      - LOCAL_DB_PATH=/app/data/storage/finsight.duckdb
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-finsight-ai-production-secret-key}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:8501,http://localhost:8502}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - EODHD_API_KEY=${EODHD_API_KEY:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ============================================================
+  # Internal Command Center (Streamlit)
+  # ============================================================
+  dashboard:
+    build:
+      context: ../../
+      dockerfile: apps/internal_command_center/Dockerfile
+    container_name: finsight-dashboard
+    ports:
+      - "8501:8501"
+    volumes:
+      - ../../data:/app/data
+    environment:
+      - LOCAL_DB_PATH=/app/data/storage/finsight.duckdb
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ============================================================
+  # Customer Portal (Streamlit — separate app)
+  # ============================================================
+  customer-portal:
+    build:
+      context: ../../
+      dockerfile: apps/customer_portal/Dockerfile
+    container_name: finsight-customer-portal
+    ports:
+      - "8502:8502"
+    volumes:
+      - ../../data:/app/data
+    environment:
+      - LOCAL_DB_PATH=/app/data/storage/finsight.duckdb
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-finsight-ai-production-secret-key}
+    depends_on:
+      api-gateway:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ============================================================
+  # TimescaleDB (for production migration from DuckDB)
+  # ============================================================
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    container_name: finsight-timescaledb
+    ports:
+      - "5432:5432"
+    environment:
+      - POSTGRES_DB=finsight
+      - POSTGRES_USER=finsight
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-finsight_secure_2026}
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  # ============================================================
+  # Redis Cache
+  # ============================================================
+  redis:
+    image: redis:7-alpine
+    container_name: finsight-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --requirepass ${REDIS_PASSWORD:-finsight_redis_2026}
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+volumes:
+  timescaledb_data:
+  redis_data:

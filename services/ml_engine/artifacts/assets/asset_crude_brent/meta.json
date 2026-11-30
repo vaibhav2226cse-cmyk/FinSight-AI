@@ -1,0 +1,11 @@
+{
+  "trained_rows": 7173,
+  "trained_until": "2026-11-27",
+  "epochs": 8,
+  "oos_accuracy_1d": 52.66,
+  "oos_accuracy_5d": 51.93,
+  "input_dim": 22,
+  "asset_id": "asset_crude_brent",
+  "seq_len": 21,
+  "saved_at": "2026-11-30T02:14:35.685598"
+}

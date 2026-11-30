@@ -1,0 +1,11 @@
+{
+  "trained_rows": 9333,
+  "trained_until": "2026-11-26",
+  "epochs": 6,
+  "oos_accuracy_1d": 51.86,
+  "oos_accuracy_5d": 54.58,
+  "input_dim": 22,
+  "asset_id": "asset_cac40",
+  "seq_len": 21,
+  "saved_at": "2026-11-27T15:51:36.629232"
+}

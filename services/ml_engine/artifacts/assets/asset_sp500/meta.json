@@ -1,0 +1,11 @@
+{
+  "trained_rows": 19349,
+  "trained_until": "2026-11-27",
+  "epochs": 6,
+  "oos_accuracy_1d": 52.89,
+  "oos_accuracy_5d": 56.57,
+  "input_dim": 22,
+  "asset_id": "asset_sp500",
+  "seq_len": 21,
+  "saved_at": "2026-11-30T00:40:51.098098"
+}
