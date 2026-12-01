@@ -7,6 +7,7 @@ with AI-calculated Critical Percentage (0% = highest profit opportunity,
 right below every chart.
 """
 
+from datetime import datetime
 import logging
 from typing import Any, Dict, List
 
@@ -17,6 +18,7 @@ import streamlit as st
 from apps.internal_command_center.critical_scorer import score_asset_with_ai
 from apps.internal_command_center.market_data import (
     CATEGORY_META,
+    IST_TZ,
     fetch_all_live_markets,
 )
 from services.ml_engine.serving.model_registry import ModelRegistryService
@@ -30,11 +32,11 @@ def get_model_registry() -> ModelRegistryService:
     return ModelRegistryService()
 
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=60, show_spinner=False)
 def get_cached_market_intelligence() -> Dict[str, Any]:
     """
-    Fetch live market data across all 21 tracked assets and run pre-trained AI scoring.
-    Cached 2 minutes so switching filters/chart timeframes/sort orders is instant.
+    Fetch live market data across all tracked dashboard assets and run pre-trained AI scoring.
+    Cached 60 seconds so switching filters/chart timeframes/sort orders is instant while staying fresh.
     """
     snapshots = fetch_all_live_markets(max_workers=8)
     registry = get_model_registry()
@@ -48,7 +50,11 @@ def get_cached_market_intelligence() -> Dict[str, Any]:
         ai_result = score_asset_with_ai(snap, registry)
         scored_items.append({"snap": snap, "ai": ai_result})
 
-    return {"items": scored_items, "errors": errors}
+    return {
+        "items": scored_items,
+        "errors": errors,
+        "fetched_at": datetime.now(IST_TZ).strftime("%H:%M IST"),
+    }
 
 
 def _slice_chart_df(snapshot: Dict[str, Any], timeframe: str) -> pd.DataFrame:
@@ -476,12 +482,13 @@ def render_market_trends_page():
     best = by_lowest[0]
     worst = by_lowest[-1]
     latest_time = max(x["snap"]["last_bar_time"] for x in scored_items)
+    fetched_at = payload.get("fetched_at") or f"{latest_time[11:]} IST"
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Best Opportunity (Invest)", best["snap"]["name"], f"{best['ai']['critical_pct']:.0f}% Risk ({best['ai']['short_call']})")
     k2.metric("Highest Withdraw Risk", worst["snap"]["name"], f"{worst['ai']['critical_pct']:.0f}% Risk ({worst['ai'].get('withdraw_call', worst['ai']['action'])})")
     k3.metric("Buy / Withdraw / Short", f"{invest_count} Invest • {withdraw_count} Exit", f"{hold_count} Trim/Hold • {short_active_cnt} Active Short")
-    k4.metric("Live Feed Status", f"{scored_items[0]['snap']['feed_source']}", f"Updated {latest_time}")
+    k4.metric("Live Feed Status", f"{scored_items[0]['snap']['feed_source']}", f"Synced {fetched_at} • Tick {latest_time[11:]} IST")
 
     _render_action_radar_panel(all_items)
     st.markdown("---")
@@ -510,10 +517,12 @@ def render_market_trends_page():
                     # Card Header: Name + Exchange/Currency + Live Price
                     h_left, h_right = st.columns([1.4, 1.0])
                     with h_left:
+                        bar_ts = snap.get("last_bar_time", "")
+                        bar_label = f" • {bar_ts[5:]} IST" if len(bar_ts) >= 16 else ""
                         st.markdown(
                             f"**{cat_emoji} {snap['name']}**  \n"
                             f"<span style='font-size:12px; color:#94A3B8;'>"
-                            f"{snap['category']} • {snap['exchange']} • {snap['currency']}</span>",
+                            f"{snap['category']} • {snap['exchange']} • {snap['currency']}{bar_label}</span>",
                             unsafe_allow_html=True,
                         )
                     with h_right:

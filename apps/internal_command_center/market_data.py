@@ -13,7 +13,7 @@ import json
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +23,7 @@ import requests
 
 logger = logging.getLogger("finsight.command_center.market_data")
 
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_SEED_PATH = PROJECT_ROOT / "data" / "seeds" / "assets.json"
 DEFAULT_DB_PATH = os.getenv("LOCAL_DB_PATH", str(PROJECT_ROOT / "data" / "storage" / "finsight.duckdb"))
@@ -226,15 +227,27 @@ def _fetch_coingecko_realtime(asset_id: str, api_key: str) -> Optional[Dict[str,
         return None
 
 
-def _normalize_yf_df(df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize Yahoo Finance DataFrame into standard lowercase OHLCV + timestamp columns."""
+def _normalize_yf_df(df: pd.DataFrame, convert_tz: Optional[Any] = None) -> pd.DataFrame:
+    """
+    Normalize Yahoo Finance DataFrame into standard lowercase OHLCV + timestamp columns.
+    When convert_tz is provided (e.g., IST_TZ for intraday bars), converts timezone-aware
+    exchange timestamps into that single target clock before stripping tzinfo so global
+    markets compare accurately.
+    """
     if df is None or df.empty:
         return pd.DataFrame()
     out = df.reset_index().copy()
     dt_col = "Datetime" if "Datetime" in out.columns else ("Date" if "Date" in out.columns else out.columns[0])
-    out["trade_date"] = pd.to_datetime(out[dt_col])
-    if getattr(out["trade_date"].dt, "tz", None) is not None:
-        out["trade_date"] = out["trade_date"].dt.tz_localize(None)
+    dt_series = pd.to_datetime(out[dt_col])
+    if getattr(dt_series.dt, "tz", None) is not None:
+        if convert_tz is not None:
+            dt_series = dt_series.dt.tz_convert(convert_tz).dt.tz_localize(None)
+        else:
+            dt_series = dt_series.dt.tz_localize(None)
+    elif convert_tz is not None and dt_col == "Datetime":
+        # Assume naive Yahoo intraday datetimes are UTC when tzinfo is absent
+        dt_series = dt_series.dt.tz_localize(timezone.utc).dt.tz_convert(convert_tz).dt.tz_localize(None)
+    out["trade_date"] = dt_series
     out = out.rename(columns={
         "Open": "open",
         "High": "high",
@@ -309,16 +322,35 @@ def fetch_single_asset_live(
     coingecko_key = coingecko_key or os.getenv("COINGECKO_API_KEY", "")
 
     daily_live = pd.DataFrame()
-    intraday_5m = pd.DataFrame()
+    intraday_1m = pd.DataFrame()
     intraday_5d = pd.DataFrame()
+    raw_1m = pd.DataFrame()
+    raw_5d = pd.DataFrame()
+    fast_last_px: Optional[float] = None
+    fast_prev_close: Optional[float] = None
     feed_source = "Yahoo Finance"
 
     try:
         if yahoo_ticker:
             tk = yf.Ticker(yahoo_ticker)
             daily_live = _normalize_yf_df(tk.history(period="1y", interval="1d", auto_adjust=False))
-            intraday_5d = _normalize_yf_df(tk.history(period="5d", interval="15m", auto_adjust=False))
-            intraday_5m = _normalize_yf_df(tk.history(period="1d", interval="5m", auto_adjust=False))
+            raw_5d = tk.history(period="5d", interval="15m", auto_adjust=False)
+            intraday_5d = _normalize_yf_df(raw_5d, convert_tz=IST_TZ)
+            raw_1m = tk.history(period="1d", interval="1m", auto_adjust=False)
+            if raw_1m is None or raw_1m.empty:
+                raw_1m = tk.history(period="1d", interval="5m", auto_adjust=False)
+            intraday_1m = _normalize_yf_df(raw_1m, convert_tz=IST_TZ)
+            try:
+                fi = getattr(tk, "fast_info", None)
+                if fi is not None:
+                    lp = fi.get("last_price") if isinstance(fi, dict) else getattr(fi, "last_price", None)
+                    pc = fi.get("previous_close") if isinstance(fi, dict) else getattr(fi, "previous_close", None)
+                    if lp is not None and pd.notnull(lp) and float(lp) > 0:
+                        fast_last_px = float(lp)
+                    if pc is not None and pd.notnull(pc) and float(pc) > 0:
+                        fast_prev_close = float(pc)
+            except Exception:
+                pass
     except Exception as exc:
         logger.warning(f"Yahoo Finance error for {asset_id} ({yahoo_ticker}): {exc}")
 
@@ -347,7 +379,8 @@ def fetch_single_asset_live(
     if daily_live.empty and (hist_df is None or hist_df.empty) and intraday_5d.empty:
         return {"asset_id": asset_id, "error": f"No market data available for {yahoo_ticker}"}
 
-    # Determine latest price, previous close, and today's live candle
+    # Determine latest price, previous close, and today's live candle (timestamps in IST)
+    now_ist = datetime.now(IST_TZ).replace(tzinfo=None)
     live_price: Optional[float] = None
     prev_close: Optional[float] = None
     day_open: Optional[float] = None
@@ -355,32 +388,55 @@ def fetch_single_asset_live(
     day_low: Optional[float] = None
     day_vol: float = 0.0
     last_bar_time: Optional[datetime] = None
+    exchange_bar_date: Optional[Any] = None
 
-    if not intraday_5m.empty:
-        live_price = float(intraday_5m["close"].iloc[-1])
-        day_open = float(intraday_5m["open"].iloc[0])
-        day_high = float(intraday_5m["high"].max())
-        day_low = float(intraday_5m["low"].min())
-        day_vol = float(intraday_5m["volume"].sum())
-        last_bar_time = pd.Timestamp(intraday_5m["trade_date"].iloc[-1]).to_pydatetime()
+    if not intraday_1m.empty:
+        live_price = float(intraday_1m["close"].iloc[-1])
+        day_open = float(intraday_1m["open"].iloc[0])
+        day_high = float(intraday_1m["high"].max())
+        day_low = float(intraday_1m["low"].min())
+        day_vol = float(intraday_1m["volume"].sum())
+        last_bar_time = pd.Timestamp(intraday_1m["trade_date"].iloc[-1]).to_pydatetime()
+        raw_ts = pd.Timestamp(raw_1m.index[-1])
+        exchange_bar_date = (raw_ts.tz_localize(None) if raw_ts.tzinfo is not None else raw_ts).date()
+        # Upgrade to Yahoo fast_info live tick when it reflects fresher intraday movement
+        if fast_last_px is not None:
+            if abs(fast_last_px - live_price) / max(live_price, 1e-9) > 1e-6:
+                live_price = fast_last_px
+                day_high = max(day_high, live_price)
+                day_low = min(day_low, live_price)
+                if last_bar_time.date() == now_ist.date() and (now_ist - last_bar_time).total_seconds() <= 1800:
+                    last_bar_time = now_ist
         if not daily_live.empty:
             same_day = daily_live[
-                pd.to_datetime(daily_live["trade_date"]).dt.normalize() == pd.Timestamp(last_bar_time).normalize()
+                pd.to_datetime(daily_live["trade_date"]).dt.normalize() == pd.Timestamp(exchange_bar_date)
             ]
             if not same_day.empty:
                 day_vol = max(day_vol, float(same_day["volume"].iloc[-1]))
+    elif not intraday_5d.empty:
+        live_price = fast_last_px if fast_last_px is not None else float(intraday_5d["close"].iloc[-1])
+        day_open = float(intraday_5d["open"].iloc[-1])
+        day_high = float(intraday_5d["high"].iloc[-1])
+        day_low = float(intraday_5d["low"].iloc[-1])
+        day_vol = float(intraday_5d["volume"].iloc[-1])
+        last_bar_time = pd.Timestamp(intraday_5d["trade_date"].iloc[-1]).to_pydatetime()
+        raw_ts = pd.Timestamp(raw_5d.index[-1])
+        exchange_bar_date = (raw_ts.tz_localize(None) if raw_ts.tzinfo is not None else raw_ts).date()
     elif not daily_live.empty:
-        live_price = float(daily_live["close"].iloc[-1])
+        live_price = fast_last_px if fast_last_px is not None else float(daily_live["close"].iloc[-1])
         day_open = float(daily_live["open"].iloc[-1])
         day_high = float(daily_live["high"].iloc[-1])
         day_low = float(daily_live["low"].iloc[-1])
         day_vol = float(daily_live["volume"].iloc[-1])
         last_bar_time = pd.Timestamp(daily_live["trade_date"].iloc[-1]).to_pydatetime()
+        exchange_bar_date = last_bar_time.date()
 
     # Override quote if premium real-time API returned fresher price
     if cg_quote:
         live_price = cg_quote["price"]
         feed_source = cg_quote["source"]
+        last_bar_time = now_ist
+        exchange_bar_date = exchange_bar_date or now_ist.date()
         if day_high is not None:
             day_high = max(day_high, live_price)
         if day_low is not None:
@@ -392,14 +448,21 @@ def fetch_single_asset_live(
         day_high = eodhd_quote.get("high") or day_high
         day_low = eodhd_quote.get("low") or day_low
         feed_source = eodhd_quote["source"]
+        last_bar_time = now_ist
+        exchange_bar_date = exchange_bar_date or now_ist.date()
 
     # Previous close (strictly prior trading day before latest bar date)
     ref_daily = daily_live if not daily_live.empty else hist_df
+    if prev_close is None and fast_prev_close is not None and (ref_daily is None or ref_daily.empty):
+        prev_close = fast_prev_close
     if prev_close is None and ref_daily is not None and not ref_daily.empty:
-        today_norm = (pd.Timestamp(last_bar_time).normalize() if last_bar_time else pd.Timestamp.now().normalize())
+        ref_date = exchange_bar_date or (last_bar_time.date() if last_bar_time else now_ist.date())
+        today_norm = pd.Timestamp(ref_date).normalize()
         prior_rows = ref_daily[pd.to_datetime(ref_daily["trade_date"]).dt.normalize() < today_norm]
         if not prior_rows.empty:
             prev_close = float(prior_rows["close"].iloc[-1])
+        elif fast_prev_close is not None:
+            prev_close = fast_prev_close
         elif len(ref_daily) >= 2:
             prev_close = float(ref_daily["close"].iloc[-2])
         else:
@@ -413,7 +476,7 @@ def fetch_single_asset_live(
     change_pct = (change_abs / prev_close) * 100.0 if prev_close else 0.0
 
     today_bar = {
-        "date": last_bar_time.date() if last_bar_time else datetime.now().date(),
+        "date": exchange_bar_date or (last_bar_time.date() if last_bar_time else now_ist.date()),
         "open": day_open if day_open is not None else live_price,
         "high": day_high if day_high is not None else live_price,
         "low": day_low if day_low is not None else live_price,
@@ -439,9 +502,10 @@ def fetch_single_asset_live(
         "day_high": round(float(today_bar["high"]), 2),
         "day_low": round(float(today_bar["low"]), 2),
         "feed_source": feed_source,
-        "last_bar_time": last_bar_time.strftime("%Y-%m-%d %H:%M") if last_bar_time else datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "last_bar_time": last_bar_time.strftime("%Y-%m-%d %H:%M") if last_bar_time else now_ist.strftime("%Y-%m-%d %H:%M"),
+        "fetched_at": now_ist.strftime("%Y-%m-%d %H:%M:%S"),
         "merged_df": merged_df,
-        "intraday_df": intraday_5m if not intraday_5m.empty else intraday_5d,
+        "intraday_df": intraday_1m if not intraday_1m.empty else intraday_5d,
         "intraday_5d_df": intraday_5d,
     }
 

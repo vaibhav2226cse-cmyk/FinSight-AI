@@ -428,6 +428,32 @@ class TestTradingPage1(unittest.TestCase):
         gitignore_txt = (repo_root / ".gitignore").read_text(encoding="utf-8")
         self.assertIn(".env", gitignore_txt)
 
+    def test_14_intraday_timestamps_normalized_to_ist(self):
+        from apps.internal_command_center.market_data import IST_TZ, _normalize_yf_df
+
+        def _make_bar(ts_str):
+            idx = pd.DatetimeIndex([pd.Timestamp(ts_str)], name="Datetime")
+            return pd.DataFrame(
+                {"Open": [100.0], "High": [101.0], "Low": [99.0], "Close": [100.5], "Volume": [1000.0]},
+                index=idx,
+            )
+
+        btc_df = _normalize_yf_df(_make_bar("2026-12-01 12:30:00+00:00"), convert_tz=IST_TZ)
+        hsi_df = _normalize_yf_df(_make_bar("2026-12-01 16:05:00+08:00"), convert_tz=IST_TZ)
+        gold_df = _normalize_yf_df(_make_bar("2026-12-01 07:20:00-05:00"), convert_tz=IST_TZ)
+
+        self.assertEqual(btc_df["trade_date"].iloc[0].strftime("%Y-%m-%d %H:%M"), "2026-12-01 18:00")
+        self.assertEqual(hsi_df["trade_date"].iloc[0].strftime("%Y-%m-%d %H:%M"), "2026-12-01 13:35")
+        self.assertEqual(gold_df["trade_date"].iloc[0].strftime("%Y-%m-%d %H:%M"), "2026-12-01 17:50")
+
+        # Daily candles (convert_tz=None) must preserve exchange calendar dates
+        n225_daily = pd.DataFrame(
+            {"Open": [60000.0], "High": [60500.0], "Low": [59800.0], "Close": [60355.0], "Volume": [1000.0]},
+            index=pd.DatetimeIndex([pd.Timestamp("2026-12-01 00:00:00+09:00")], name="Date"),
+        )
+        norm_daily = _normalize_yf_df(n225_daily)
+        self.assertEqual(norm_daily["trade_date"].iloc[0].strftime("%Y-%m-%d"), "2026-12-01")
+
 
 if __name__ == "__main__":
     unittest.main()
