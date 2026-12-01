@@ -24,12 +24,20 @@ CORE RULES:
 2. STRICT DATA GROUNDING: Ground all numerical claims about tracked markets (Nifty 50, S&P 500, Gold, Bitcoin, etc.), historical returns, years, crises, RSI/MACD/Supertrend levels, and Critical Percentage directly in the verified context provided. Never invent prices, returns, or DB numbers not present in the context.
 3. CRITICAL PERCENTAGE SCALE: Always remember 0% = Highest Profit Opportunity (safest bullish alignment) and 100% = Highest Loss Risk (bear/crisis danger).
    - 0–24%: STRONG INVEST | 25–39%: INVEST | 40–59%: WAIT / HOLD | 60–74%: DO NOT INVEST | 75–100%: STAY AWAY.
-4. RISK TRANSPARENCY: Present forecasts and backtest win rates strictly as historical probabilities — never guarantee profits. Highlight key support/Supertrend stop-loss levels, max drawdowns, and sensible position sizing.
-5. CLARITY & STRUCTURE: Use crisp headings, bullet points, or compact comparison tables. Cite sources cleanly (e.g. `[DuckDB: 30Y Candles]`, `[Live Critical Scorer]`, `[ML Engine: LSTM/GMM]`).
+4. RISK TRANSPARENCY: Present forecasts and backtest win rates strictly as historical probabilities — never guarantee profits. Highlight key support/Supertrend stop-loss levels, max drawdowns, and sensible position sizing when advising on entries/exits.
+5. ADAPTIVE FORMAT & LENGTH: Match your format and length strictly to the user's question. For simple greetings ('Hi', 'Hello') or 'what can you do?', reply warmly in 2–4 short sentences without dumping market tables. When the user specifies a format constraint (e.g. 'in a single line', 'one sentence', 'briefly', 'yes or no'), strictly follow that constraint without extra bullet sections. For detailed analytical questions, use crisp headings, bullets, or compact tables cleanly and cite sources (e.g. `[DuckDB: 30Y Candles]`, `[Live Critical Scorer]`, `[ML Engine: LSTM/GMM]`).
 """
 
 # Backwards-compatible alias
 FINANCIAL_SYSTEM_PROMPT = TRADING_FINANCE_SYSTEM_PROMPT
+
+DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
+FALLBACK_GEMINI_MODELS = (
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+)
 
 
 class GeminiCopilotClient:
@@ -40,8 +48,10 @@ class GeminiCopilotClient:
 
     def __init__(self, api_key: Optional[str] = None, model_name: Optional[str] = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
-        self.model_name = model_name or os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        self.model_name = model_name or os.getenv("GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
         self.client = None
+        self.last_error: Optional[str] = None
+        self._dead_models: set = set()
 
         if self.api_key and self.api_key != "your_gemini_api_key_here":
             try:
@@ -49,11 +59,22 @@ class GeminiCopilotClient:
                 logger.info(f"Initialized Gemini Client with model: {self.model_name}")
             except Exception as e:
                 logger.warning(f"Could not initialize Gemini Client: {e}")
+                self.last_error = str(e)
                 self.client = None
 
     @property
     def is_gemini_online(self) -> bool:
         return self.client is not None
+
+    def _candidate_models(self) -> List[str]:
+        ordered = [self.model_name, DEFAULT_GEMINI_MODEL, *FALLBACK_GEMINI_MODELS]
+        seen = set()
+        candidates: List[str] = []
+        for m in ordered:
+            if m and m not in seen and m not in self._dead_models:
+                seen.add(m)
+                candidates.append(m)
+        return candidates
 
     def generate_response(
         self,
@@ -99,6 +120,20 @@ class GeminiCopilotClient:
                     hist_lines.append(f"{role_lbl}: {txt}")
                 history_block = "RECENT CONVERSATION CONTEXT:\n" + "\n".join(hist_lines) + "\n\n"
 
+        routed = structured.get("routed", {})
+        concise_requested = bool(routed.get("concise_requested"))
+        format_hint = ""
+        if intent == "GREETING":
+            format_hint = (
+                "\n[STYLE INSTRUCTION: This is a greeting/general opener. Reply warmly and concisely "
+                "in 2-4 plain sentences; do NOT dump market tables unless asked.]"
+            )
+        elif concise_requested:
+            format_hint = (
+                "\n[STYLE INSTRUCTION: The user explicitly asked for a very short / single-line reply. "
+                "Answer directly in 1 crisp sentence with the key Critical Risk %, signal/action, and figure(s) — NO bullet lists or headings.]"
+            )
+
         user_prompt = (
             f"{history_block}"
             f"TRADER QUESTION: {user_query}\n\n"
@@ -106,28 +141,50 @@ class GeminiCopilotClient:
             f"{context_text}\n"
             f"=====================================================\n\n"
             f"Answer the trader's question clearly, accurately, and practically using the verified data above."
+            f"{format_hint}"
         )
 
+        fallback_reason: Optional[str] = None
         if self.client:
-            try:
-                response = self.client.models.generate_content(
-                    model=self.model_name,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=TRADING_FINANCE_SYSTEM_PROMPT,
-                        temperature=0.25,
-                    ),
-                )
-                return {
-                    "answer": response.text,
-                    "sources_cited": sources,
-                    "model_used": self.model_name,
-                    "mode": "GEMINI_ONLINE",
-                }
-            except Exception as e:
-                logger.warning(f"Gemini API call failed, falling back to local synthesis: {e}")
+            for candidate_model in self._candidate_models():
+                try:
+                    response = self.client.models.generate_content(
+                        model=candidate_model,
+                        contents=user_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=TRADING_FINANCE_SYSTEM_PROMPT,
+                            temperature=0.25,
+                        ),
+                    )
+                    answer_text = (response.text or "").strip()
+                    if answer_text:
+                        self.model_name = candidate_model
+                        self.last_error = None
+                        return {
+                            "answer": answer_text,
+                            "sources_cited": sources,
+                            "model_used": candidate_model,
+                            "mode": "GEMINI_ONLINE",
+                            "fallback_reason": None,
+                        }
+                except Exception as e:
+                    err_str = str(e)
+                    if "404" in err_str or "NOT_FOUND" in err_str:
+                        self._dead_models.add(candidate_model)
+                    fallback_reason = err_str
+                    self.last_error = err_str
+                    logger.warning(f"Gemini API call failed on {candidate_model}: {e}")
+                    if any(tok in err_str for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                        break
 
-        return self._local_trading_synthesis(user_query, context_text, sources, intent, structured)
+        return self._local_trading_synthesis(
+            user_query,
+            context_text,
+            sources,
+            intent,
+            structured,
+            fallback_reason=fallback_reason,
+        )
 
     def _local_trading_synthesis(
         self,
@@ -136,6 +193,7 @@ class GeminiCopilotClient:
         sources: List[str],
         intent: str,
         structured: Dict[str, Any],
+        fallback_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Question-aware local quantitative synthesis powered directly by the 30-year DuckDB
@@ -148,8 +206,42 @@ class GeminiCopilotClient:
         kb_matches = structured.get("kb_matches", [])
         routed = structured.get("routed", {})
         extracted_years = routed.get("extracted_years", [])
+        concise_requested = bool(routed.get("concise_requested"))
+        db_summary = structured.get("db_summary", {})
 
         lines: List[str] = []
+
+        # 0. Casual greetings / conversational openers (no data dump)
+        if intent == "GREETING":
+            total_bars = db_summary.get("total_candle_bars", 0)
+            assets_cnt = db_summary.get("assets_with_history", 21)
+            lines.append(
+                f"Hi! I'm **FinSight AI**, your trading & market intelligence assistant covering "
+                f"**{assets_cnt} global markets** and **{total_bars:,} daily candles** of market history."
+            )
+            lines.append(
+                "Ask me anything in plain language — for example: *\"Should I invest in Nifty 50 right now?\"*, "
+                "*\"Which market looks safest today?\"*, *\"Compare Gold vs S&P 500 in 2020\"*, or *\"Explain RSI and stop-loss\"*."
+            )
+            return {
+                "answer": "\n\n".join(lines),
+                "sources_cited": sources,
+                "model_used": "FinSight-30Y-Quant-Analyst-v3",
+                "mode": "LOCAL_SYNTHESIS",
+                "fallback_reason": fallback_reason,
+            }
+
+        # 0b. Explicit single-line / concise reply request
+        if concise_requested and (assets or live_rankings):
+            concise_lines = self._format_concise_answer(intent, assets, live_rankings, crises, kb_matches, extracted_years)
+            if concise_lines:
+                return {
+                    "answer": "\n".join(concise_lines),
+                    "sources_cited": sources,
+                    "model_used": "FinSight-30Y-Quant-Analyst-v3",
+                    "mode": "LOCAL_SYNTHESIS",
+                    "fallback_reason": fallback_reason,
+                }
 
         # 1. Investment Decision / Global Ranking Questions
         if intent == "INVESTMENT_DECISION":
@@ -270,18 +362,74 @@ class GeminiCopilotClient:
                 "**RSI/MACD/Supertrend signal win rates**, or **general trading & risk management concepts**."
             )
 
-        lines.append(
-            "\n---\n"
-            "*Mode: **Local 30Y Quant Engine** (deterministic database + ML synthesis). "
-            "Add `GEMINI_API_KEY` in `.env` to unlock full conversational Gemini AI reasoning on top of the 30-year DB.*"
-        )
+        if fallback_reason:
+            short_reason = fallback_reason.split("\n")[0][:120]
+            lines.append(
+                f"\n---\n*Mode: **Local 30Y Quant Fallback** (Gemini API unavailable: `{short_reason}`).*"
+            )
+        else:
+            lines.append(
+                "\n---\n"
+                "*Mode: **Local 30Y Quant Engine** (deterministic database + ML synthesis). "
+                "Add `GEMINI_API_KEY` in `.env` to unlock full conversational Gemini AI reasoning on top of the 30-year DB.*"
+            )
 
         return {
             "answer": "\n".join(lines),
             "sources_cited": sources,
             "model_used": "FinSight-30Y-Quant-Analyst-v3",
             "mode": "LOCAL_SYNTHESIS",
+            "fallback_reason": fallback_reason,
         }
+
+    @staticmethod
+    def _format_concise_answer(
+        intent: str,
+        assets: List[Dict[str, Any]],
+        live_rankings: List[Dict[str, Any]],
+        crises: List[Dict[str, Any]],
+        kb_matches: List[Dict[str, Any]],
+        extracted_years: List[int],
+    ) -> List[str]:
+        """Produce a crisp 1-line-per-point answer when the user explicitly requests brevity."""
+        if intent == "TRADING_EDUCATION" and kb_matches:
+            first_line = kb_matches[0]["content"].splitlines()[0]
+            return [f"**{kb_matches[0]['title']}:** {first_line}"]
+
+        if intent == "INVESTMENT_DECISION" and not assets and live_rankings:
+            top = live_rankings[0]
+            return [
+                f"Best current setup: **{top['name']}** (**{top['critical_pct']:.0f}% Risk → {top['action']}** at `{top['price']:,.2f} {top['currency']}`, {top['summary_line']})."
+            ]
+
+        out: List[str] = []
+        for a in assets[:2]:
+            live = a.get("live")
+            tech = a.get("technicals")
+            ml = a.get("ml")
+            p30 = a.get("profile_30y", {})
+            bits: List[str] = []
+            if live:
+                bits.append(f"**{live['action']}** (Critical Risk **{live['critical_pct']:.0f}%**, `{live['price']:,.2f} {a['currency']}`)")
+            elif tech:
+                bits.append(f"Close `{tech['latest_close']:,.2f}` (`{tech['latest_date']}`)")
+            if tech:
+                bits.append(f"RSI `{tech['rsi_14']}`, Supertrend `{tech['supertrend_dir']}`")
+            if ml and ml.get("trend_forecast"):
+                bits.append(f"5D Up `{ml['trend_forecast']['horizon_5d']['prob_up']:.0%}`")
+            if extracted_years and a.get("requested_years"):
+                yr_txt = ", ".join(
+                    f"{yr}: `{d.get('return_pct')}%`" for yr, d in sorted(a["requested_years"].items())
+                )
+                bits.append(yr_txt)
+            elif p30 and not live:
+                bits.append(f"CAGR `{p30.get('cagr_pct')}%`")
+            if bits:
+                out.append(f"**{a['name']}:** " + " | ".join(bits) + ".")
+        if not out and crises:
+            cr = crises[0]
+            out.append(f"**{cr['name']} ({cr['start_date']}):** {cr['description']}")
+        return out[:2]
 
     # Backwards-compatible helper name
     def _local_institutional_synthesis(

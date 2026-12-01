@@ -4,6 +4,7 @@ Classifies intent, detects tracked assets/categories/years/crises, and guards do
 """
 
 from typing import Dict, Any, List
+from difflib import get_close_matches
 import re
 
 from services.copilot_service.rag.finance_kb import is_clearly_off_topic
@@ -22,11 +23,14 @@ class QueryRouter:
             "live price", "today price", "how is ",
         ],
         "INVESTMENT_DECISION": [
-            "should i invest", "should i buy", "should i sell", "buy or wait",
-            "good time to", "best opportunity", "best market", "top market",
-            "top picks", "critical percentage", "critical risk", "critical %",
-            "safest market", "riskiest market", "where to invest", "recommend",
-            "worth buying", "opportunity", "enter now", "invest money",
+            "should i invest", "i should invest", "should we invest", "invest or not",
+            "buy or not", "should i buy", "should i sell", "buy or wait",
+            "good time to", "worth investing", "worth buying", "safe to buy",
+            "safe to invest", "can i buy", "can i invest", "best opportunity",
+            "best market", "top market", "top picks", "critical percentage",
+            "critical risk", "critical %", "safest market", "riskiest market",
+            "where to invest", "recommend", "opportunity", "enter now",
+            "invest money", "invest in", "should i enter",
         ],
         "HISTORICAL_COMPARE": [
             "compare", "historical", "similar event", "2008", "gfc", "covid",
@@ -152,21 +156,77 @@ class QueryRouter:
         "event_2024_carry_concentration_shock": ["carry trade", "yen carry", "2024 nikkei", "2024"],
     }
 
+    _GREETING_EXACT = {
+        "hi", "hii", "hiii", "hello", "hey", "yo", "hola", "namaste",
+        "good morning", "good afternoon", "good evening",
+        "how are you", "who are you", "what are you", "what can you do",
+        "help", "help me", "thanks", "thank you", "ty", "ok", "okay",
+        "cool", "great", "nice", "bye", "goodbye",
+    }
+
+    _GREETING_TOKENS = {
+        "hi", "hii", "hiii", "hello", "hey", "yo", "hola", "namaste",
+        "there", "finsight", "ai", "assistant", "bot", "good", "morning",
+        "afternoon", "evening", "thanks", "thank", "you", "ok", "okay",
+        "please", "pls", "bye", "goodbye",
+    }
+
+    _NON_ASSET_STOPWORDS = {
+        "about", "after", "again", "before", "below", "between", "brief", "briefly",
+        "chart", "charts", "check", "clear", "could", "count", "crash", "crashes",
+        "daily", "during", "early", "enough", "enter", "entry", "every", "explain",
+        "falling", "first", "focus", "future", "futures", "global", "great", "green",
+        "higher", "history", "index", "indexes", "indices", "invest", "investing",
+        "large", "latest", "level", "levels", "lines", "lower", "macro", "major",
+        "market", "markets", "means", "money", "month", "months", "never", "normal",
+        "other", "overall", "panic", "percent", "percentage", "picks", "place",
+        "please", "point", "price", "prices", "profit", "quick", "quickly", "rally",
+        "ratio", "really", "recent", "report", "return", "returns", "rising", "safest",
+        "scale", "score", "setup", "share", "shares", "short", "should", "signal",
+        "signals", "simple", "single", "since", "small", "smart", "solid", "start",
+        "state", "status", "stock", "stocks", "strategy", "strong", "summary", "swing",
+        "table", "thank", "thanks", "their", "there", "these", "thing", "think",
+        "those", "three", "today", "total", "trade", "trades", "trading", "trend",
+        "trends", "under", "until", "using", "value", "versus", "watch", "where",
+        "which", "while", "whose", "within", "worth", "would", "years", "yield",
+    }
+
     @classmethod
     def route_query(cls, query: str) -> Dict[str, Any]:
         """
-        Analyze query text to extract primary intent, target assets, category filter,
-        specific historical years, matched crises, and whether it asks for global rankings.
+        Analyze query text to extract primary intent, target assets (including minor typos),
+        category filter, years, historical crises, and formatting/brevity cues.
         """
         q_lower = query.lower().strip()
+        concise_requested = bool(
+            re.search(
+                r"\b(in\s+(?:a\s+)?(?:single|one|1)\s+line|one[- ]line|in\s+one\s+sentence|"
+                r"one\s+sentence|in\s+short|short\s+answer|briefly|concise|tl;?dr|yes\s+or\s+no|one\s+word)\b",
+                q_lower,
+            )
+        )
 
-        # 1. Extract Asset Entities (longest aliases first to avoid partial overlap)
+        # 1. Extract Asset Entities (longest aliases first, plus safe typo recovery)
         detected_assets: List[str] = []
         for alias in sorted(cls.ASSET_ALIASES.keys(), key=len, reverse=True):
             asset_id = cls.ASSET_ALIASES[alias]
             pattern = r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])"
             if re.search(pattern, q_lower) and asset_id not in detected_assets:
                 detected_assets.append(asset_id)
+
+        if not detected_assets:
+            fuzzy_aliases = [
+                a for a in cls.ASSET_ALIASES
+                if len(a) >= 5 and " " not in a and not a.startswith("^")
+            ]
+            for token in re.findall(r"\b[a-z0-9]{4,}\b", q_lower):
+                if token in cls._NON_ASSET_STOPWORDS:
+                    continue
+                matches = get_close_matches(token, fuzzy_aliases, n=1, cutoff=0.84)
+                if matches:
+                    aid = cls.ASSET_ALIASES[matches[0]]
+                    if aid not in detected_assets:
+                        detected_assets.append(aid)
 
         # Fallback to both global crude benchmarks when generic "oil"/"crude" is asked
         if "asset_crude_brent" not in detected_assets and "asset_crude_wti" not in detected_assets:
@@ -190,6 +250,7 @@ class QueryRouter:
                 "extracted_years": [],
                 "matched_events": [],
                 "asks_all_markets": False,
+                "concise_requested": concise_requested,
                 "recommended_sources": [],
                 "raw_query": query,
             }
@@ -212,6 +273,33 @@ class QueryRouter:
                 "highest profit", "lowest risk", "all crypto", "all commodities",
             )
         )
+
+        # 4b. Pure greeting / conversational small-talk detection (when no market entities/filters were asked)
+        q_clean = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", q_lower)).strip()
+        q_tokens = q_clean.split()
+        if (
+            not detected_assets
+            and not extracted_years
+            and not matched_events
+            and not category_filter
+            and not asks_all_markets
+            and (
+                not q_clean
+                or q_clean in cls._GREETING_EXACT
+                or (len(q_tokens) <= 4 and all(t in cls._GREETING_TOKENS for t in q_tokens))
+            )
+        ):
+            return {
+                "intent": "GREETING",
+                "detected_assets": [],
+                "category_filter": None,
+                "extracted_years": [],
+                "matched_events": [],
+                "asks_all_markets": False,
+                "concise_requested": concise_requested,
+                "recommended_sources": ["candle_knowledge_30y"],
+                "raw_query": query,
+            }
 
         # 5. Match Primary Intent
         intent_scores: Dict[str, int] = {}
@@ -249,6 +337,7 @@ class QueryRouter:
             "PREDICTION_SCENARIO": ["ml_trend_predictor", "regime_detector", "anomaly_detector"],
             "QUANT_RISK": ["risk_metrics_engine", "technical_engine", "correlation_engine"],
             "TRADING_EDUCATION": ["trading_finance_kb", "candle_knowledge_30y"],
+            "GREETING": ["candle_knowledge_30y"],
         }
 
         return {
@@ -258,6 +347,7 @@ class QueryRouter:
             "extracted_years": extracted_years,
             "matched_events": matched_events,
             "asks_all_markets": asks_all_markets,
+            "concise_requested": concise_requested,
             "recommended_sources": source_map.get(detected_intent, ["candle_knowledge_30y"]),
             "raw_query": query,
         }

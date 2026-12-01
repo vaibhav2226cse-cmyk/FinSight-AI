@@ -170,6 +170,22 @@ class ContextBuilder:
                 "structured_data": {"routed": routed_query},
             }
 
+        if intent == "GREETING":
+            knowledge = self.candle_knowledge.get_knowledge()
+            db_summary = knowledge.get("summary", {})
+            return {
+                "context_text": (
+                    f"User sent a conversational greeting: '{raw_query}'.\n"
+                    f"Available coverage: {db_summary.get('total_assets', 21)} global markets "
+                    f"({db_summary.get('total_candle_bars', 0):,} daily candle bars, "
+                    f"{db_summary.get('min_date', '1950-01-03')} to {db_summary.get('max_date', 'present')}), "
+                    f"{db_summary.get('total_crises', 27)} historical crises, live Critical Risk %, and ML models."
+                ),
+                "sources_cited": ["DuckDB: 30Y Candle Knowledge Index"],
+                "routed_intent": "GREETING",
+                "structured_data": {"routed": routed_query, "db_summary": db_summary},
+            }
+
         knowledge = self.candle_knowledge.get_knowledge()
         assets_kb = knowledge.get("assets", {})
         crises_kb = knowledge.get("crises", {})

@@ -134,5 +134,6 @@ class FinSightCopilot:
             "sources_cited": llm_response["sources_cited"],
             "execution_mode": llm_response["mode"],
             "model_used": llm_response["model_used"],
+            "fallback_reason": llm_response.get("fallback_reason"),
             "knowledge_summary": self.candle_knowledge.get_knowledge().get("summary", {}),
         }

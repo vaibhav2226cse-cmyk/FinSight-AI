@@ -214,6 +214,59 @@ class TestTradingPage2Chatbot(unittest.TestCase):
             if os.path.exists(tmp_script):
                 os.remove(tmp_script)
 
+    def test_07_greeting_typo_concise_and_model_fallback(self):
+        from services.copilot_service.llm.gemini_client import GeminiCopilotClient
+
+        r_hi = QueryRouter.route_query("Hi")
+        self.assertEqual(r_hi["intent"], "GREETING")
+        self.assertEqual(r_hi["detected_assets"], [])
+
+        r_nift = QueryRouter.route_query("Hi tell me I should invest in nift or not in a single line")
+        self.assertEqual(r_nift["intent"], "INVESTMENT_DECISION")
+        self.assertIn("asset_nifty50", r_nift["detected_assets"])
+        self.assertTrue(r_nift["concise_requested"])
+
+        # Common English words must not false-trigger asset typo detection
+        r_plain = QueryRouter.route_query("Please hold briefly while checking short market trends")
+        self.assertEqual(r_plain["detected_assets"], [])
+
+        # Offline synthesis for greeting and concise query should not dump the 4-asset snapshot
+        offline_client = GeminiCopilotClient(api_key="your_gemini_api_key_here")
+        builder = self.copilot.context_builder
+
+        hi_ctx = builder.assemble_context(r_hi, live_items=[])
+        hi_res = offline_client.generate_response("Hi", hi_ctx)
+        self.assertNotIn("30-Year Quantitative Snapshot", hi_res["answer"])
+        self.assertIn("FinSight AI", hi_res["answer"])
+
+        nift_ctx = builder.assemble_context(r_nift, live_items=[])
+        nift_res = offline_client.generate_response(r_nift["raw_query"], nift_ctx)
+        self.assertIn("Nifty 50", nift_res["answer"])
+        self.assertNotIn("S&P 500", nift_res["answer"])
+        self.assertLessEqual(len(nift_res["answer"].splitlines()), 2)
+
+        # Verify automatic model fallback past 404 NOT_FOUND
+        class _FakeModels:
+            def __init__(self):
+                self.calls = []
+
+            def generate_content(self, model, contents, config=None):
+                self.calls.append(model)
+                if model == "gemini-2.5-flash":
+                    raise RuntimeError("404 NOT_FOUND")
+                return type("Resp", (), {"text": "Nifty 50 Wait/Hold at 41% risk."})()
+
+        class _FakeClient:
+            def __init__(self):
+                self.models = _FakeModels()
+
+        fc_client = GeminiCopilotClient(api_key="dummy-key", model_name="gemini-2.5-flash")
+        fc_client.client = _FakeClient()
+        res_fb = fc_client.generate_response(r_nift["raw_query"], nift_ctx)
+        self.assertEqual(res_fb["mode"], "GEMINI_ONLINE")
+        self.assertNotEqual(res_fb["model_used"], "gemini-2.5-flash")
+        self.assertIn("gemini-2.5-flash", fc_client._dead_models)
+
 
 if __name__ == "__main__":
     unittest.main()

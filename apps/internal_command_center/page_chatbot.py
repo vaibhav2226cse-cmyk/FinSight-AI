@@ -50,7 +50,9 @@ def _format_assistant_meta(res: Dict[str, Any]) -> str:
     intent = res.get("intent", "MARKET_STATUS")
     sources = res.get("sources_cited", [])
     src_str = " | ".join(sources[:5]) if sources else "30Y Candle DB + Trading KB"
-    return f"Intent: `{intent}` • Engine: `{model}` ({mode}) • Sources: {src_str}"
+    fb = res.get("fallback_reason")
+    fb_tag = " • Fallback: Gemini API unavailable" if fb and mode == "LOCAL_SYNTHESIS" else ""
+    return f"Intent: `{intent}` • Engine: `{model}` ({mode}{fb_tag}) • Sources: {src_str}"
 
 
 def _process_user_prompt(
@@ -104,8 +106,10 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
 
     # Top AI & Training Coverage Metrics
     m1, m2, m3, m4 = st.columns(4)
-    if copilot.llm_client.is_gemini_online:
+    if copilot.llm_client.is_gemini_online and not copilot.llm_client.last_error:
         m1.metric("AI Chatbot Engine", "Gemini Online", copilot.llm_client.model_name)
+    elif copilot.llm_client.is_gemini_online:
+        m1.metric("AI Chatbot Engine", "Quant Fallback", "Gemini API temporarily unavailable")
     else:
         m1.metric("AI Chatbot Engine", "Local 30Y Quant", "Add GEMINI_API_KEY in .env")
     m2.metric("Candle Training Data", f"{total_bars:,} Bars", f"{min_d} → {max_d}")
