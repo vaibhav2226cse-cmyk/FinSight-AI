@@ -176,8 +176,10 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
 
     # Expandable Proof Table of 30-Year DB Candle Training
     with st.expander("🗄️ Inspect 30-Year Candle Training Summary (All Tracked Markets)", expanded=False):
+        excluded_cols = {"Coverage", "Candle Bars", "Max Drawdown %", "ATH"}
         rows = [
-            r for r in copilot.candle_knowledge.get_summary_table_rows()
+            {k: v for k, v in r.items() if k not in excluded_cols}
+            for r in copilot.candle_knowledge.get_summary_table_rows()
             if r.get("Asset") != "CSI 300"
         ]
         if rows:

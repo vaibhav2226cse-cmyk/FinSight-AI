@@ -199,6 +199,12 @@ class TestTradingPage2Chatbot(unittest.TestCase):
             at.run()
             self.assertEqual(len(at.exception), 0, f"Streamlit exceptions: {at.exception}")
             self.assertGreaterEqual(len(at.metric), 4)
+            self.assertGreaterEqual(len(at.dataframe), 1)
+            cols = list(at.dataframe[0].value.columns)
+            self.assertEqual(
+                cols,
+                ["Asset", "Category", "CAGR %", "1Y %", "5Y %", "Sharpe", "RSI<30 21D Win %"],
+            )
             # Trigger starter question button
             starter_buttons = [b for b in at.button if b.key and b.key.startswith("starter_btn_")]
             self.assertEqual(len(starter_buttons), 4)
