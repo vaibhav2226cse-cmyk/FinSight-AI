@@ -19,12 +19,6 @@ from apps.internal_command_center.market_data import (
     CATEGORY_META,
     fetch_all_live_markets,
 )
-from apps.internal_command_center.portfolio_allocator import (
-    STRATEGY_PROFILES,
-    STRATEGY_V3,
-    STRATEGY_V4,
-    compute_portfolio_allocation,
-)
 from services.ml_engine.serving.model_registry import ModelRegistryService
 
 logger = logging.getLogger("finsight.command_center.page_market_trends")
@@ -204,32 +198,32 @@ def _render_critical_meter_html(critical_pct: float, color: str, short_call: str
     """
 
 
-def _render_card_allocation_pill(alloc_info: Dict[str, Any], mode: str) -> str:
-    """Render concise V4/V3 allocation + withdraw call and Short-Alpha posture pills on each market card."""
-    wt = float(alloc_info.get("target_weight_pct", 0.0))
-    role = alloc_info.get("role", "Core")
-    call = alloc_info.get("signal_call", f"{wt:.1f}%")
-    vol_pct = alloc_info.get("ann_vol_60d_pct", 25.0)
-    rot_boost = float(alloc_info.get("rotation_boost_pct", 0.0))
-    withdraw_pct = int(alloc_info.get("withdraw_pct", 0))
-    mode_tag = "🛡️ V4" if mode == STRATEGY_V4 else "⚖️ V3"
+def _render_card_action_pills(ai: Dict[str, Any]) -> str:
+    """Render concise Invest/Withdraw guidance, key stop-loss levels, and Short signal pills."""
+    withdraw_pct = int(ai.get("withdraw_pct", 0))
+    withdraw_call = ai.get("withdraw_call", "HOLD CORE (0% Withdraw)")
+    tech = ai.get("technical_metrics") or {}
+    sup = tech.get("support_20d")
+    st_lvl = tech.get("supertrend")
 
-    if withdraw_pct >= 75 or wt == 0.0:
-        accent = "#F87171"
-        bg = "rgba(248, 113, 113, 0.11)"
+    if withdraw_pct >= 75:
+        accent, bg, ico = "#F87171", "rgba(248, 113, 113, 0.12)", "🔴"
     elif withdraw_pct > 0:
-        accent = "#FBBF24"
-        bg = "rgba(251, 191, 36, 0.11)"
-    elif rot_boost >= 0.4:
-        accent = "#38BDF8"
-        bg = "rgba(56, 189, 248, 0.12)"
+        accent, bg, ico = "#FBBF24", "rgba(251, 191, 36, 0.12)", "🟡"
     else:
-        accent = "#34D399"
-        bg = "rgba(52, 211, 153, 0.10)"
+        accent, bg, ico = "#34D399", "rgba(52, 211, 153, 0.11)", "🟢"
 
-    short_status = alloc_info.get("short_status", "NO_SHORT")
-    short_label = alloc_info.get("short_label", "NO SHORT SIGNAL")
-    short_oos = alloc_info.get("short_oos_note", "")
+    level_bits = []
+    if sup is not None:
+        level_bits.append(f"Support {sup:,.2f}")
+    if st_lvl is not None:
+        level_bits.append(f"Stop (ST) {st_lvl:,.2f}")
+    levels_str = " &bull; ".join(level_bits) if level_bits else "Check Breakdown"
+
+    short_alpha = ai.get("short_alpha") or {}
+    short_status = short_alpha.get("status", "NO_SHORT")
+    short_label = short_alpha.get("label", "NO SHORT SIGNAL")
+    short_oos = short_alpha.get("oos_note", "")
 
     if short_status == "SHORT_ACTIVE":
         s_acc, s_bg, s_ico = "#F43F5E", "rgba(244, 63, 94, 0.14)", "📉"
@@ -246,8 +240,8 @@ def _render_card_allocation_pill(alloc_info: Dict[str, Any], mode: str) -> str:
         f"<div style='display:flex; justify-content:space-between; align-items:center; "
         f"background:{bg}; border:1px solid {accent}44; border-radius:8px; "
         f"padding:6px 10px; margin-top:7px; font-size:12px;'>"
-        f"<span style='color:{accent}; font-weight:700;'>{mode_tag}: {call}</span>"
-        f"<span style='color:#CBD5E1;'>{role} &bull; 60D Vol {vol_pct:.1f}%</span>"
+        f"<span style='color:{accent}; font-weight:700;'>{ico} {withdraw_call}</span>"
+        f"<span style='color:#CBD5E1;'>{levels_str}</span>"
         f"</div>"
         f"<div style='display:flex; justify-content:space-between; align-items:center; gap:8px; "
         f"background:{s_bg}; border:1px solid {s_acc}44; border-radius:8px; "
@@ -258,149 +252,124 @@ def _render_card_allocation_pill(alloc_info: Dict[str, Any], mode: str) -> str:
     )
 
 
-def _render_institutional_engine_panel(alloc_result: Dict[str, Any]) -> None:
-    """Render live V4/V3 portfolio deployment summary, OOS verification strip, Withdraw/Short radar, and weights."""
-    mode = alloc_result["mode"]
-    profile = alloc_result["profile"]
-    bench = profile["oos_benchmarks"]
-    rows = alloc_result["rows"]
-    withdraw_alerts = alloc_result.get("withdraw_alerts", [])
-    short_signals = alloc_result.get("short_signals", [])
-    squeeze_blocked = int(alloc_result.get("squeeze_blocked_count", 0))
+def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
+    """Render a clean Buy / Withdraw / Short daily execution summary + quick reference table."""
+    invest_list = sorted(
+        [x for x in all_items if x["ai"]["critical_pct"] <= 39.0],
+        key=lambda x: x["ai"]["critical_pct"],
+    )
+    high_withdraw = sorted(
+        [x for x in all_items if x["ai"]["critical_pct"] > 59.0],
+        key=lambda x: x["ai"]["critical_pct"],
+        reverse=True,
+    )
+    partial_trim = sorted(
+        [x for x in all_items if 39.0 < x["ai"]["critical_pct"] <= 59.0],
+        key=lambda x: x["ai"]["critical_pct"],
+        reverse=True,
+    )
+    active_shorts = [
+        x for x in all_items if (x["ai"].get("short_alpha") or {}).get("status") == "SHORT_ACTIVE"
+    ]
+    watch_shorts = [
+        x for x in all_items if (x["ai"].get("short_alpha") or {}).get("status") == "SHORT_WATCH"
+    ]
+    squeeze_cnt = sum(
+        1 for x in all_items if (x["ai"].get("short_alpha") or {}).get("status") == "AVOID_SHORT_SQUEEZE"
+    )
 
     with st.container(border=True):
         st.markdown(
-            f"**{profile['label']}**  \n"
-            f"<span style='font-size:12.5px; color:#94A3B8;'>"
-            f"{profile['description']} &bull; Cadence: <b>{profile['rebalance_cadence']}</b>"
-            f"</span>",
+            "**🎯 Today's Action Radar (Buy • Withdraw • Short)**  \n"
+            "<span style='font-size:12.5px; color:#94A3B8;'>"
+            "Quick summary of which markets to buy, trim/withdraw, or short right now — verify Entry, Support &amp; Stop-Loss on each card before ordering in Zerodha, Angel One, or any broker."
+            "</span>",
             unsafe_allow_html=True,
         )
 
-        m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric(
-            "Live Capital Deployed",
-            f"{alloc_result['invested_pct']:.1f}%",
-            f"{alloc_result['cash_reserve_pct']:.1f}% Treasury Cash Shield",
-        )
-        m2.metric(
-            "OOS Portfolio Sharpe",
-            f"{bench['portfolio_sharpe']:.2f}",
-            f"vs {bench['bh_sharpe']:.2f} Buy & Hold",
-        )
-        m3.metric(
-            "OOS Net Return",
-            f"+{bench['portfolio_net_ret_pct']:.1f}%",
-            f"CAGR {bench['portfolio_cagr_pct']:.1f}% (vs +{bench['bh_net_ret_pct']:.1f}% B&H)",
-        )
-        m4.metric(
-            "OOS Max Drawdown",
-            f"{bench['portfolio_max_dd_pct']:.1f}%",
-            f"vs {bench['bh_max_dd_pct']:.1f}% Buy & Hold",
-        )
-        m5.metric(
-            "OOS 21D Win / R:R",
-            f"{bench['portfolio_21d_win_pct']:.1f}%",
-            f"{bench['portfolio_21d_rr']} • Sortino {bench['portfolio_sortino']:.2f}",
-        )
-
-        # Dedicated Live Capital Withdrawal & Short-Alpha Advisory Strip
-        w_col, s_col = st.columns(2, gap="medium")
-        with w_col:
-            if withdraw_alerts:
-                w_tags = " • ".join(
-                    f"**{r['name']}** (`WITHDRAW {r['withdraw_pct']}%` -> `{r['target_weight_pct']:.1f}%`)"
-                    for r in withdraw_alerts[:5]
+        col_buy, col_exit, col_short = st.columns(3, gap="medium")
+        with col_buy:
+            if invest_list:
+                tags = " • ".join(
+                    f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}% Risk`)"
+                    for x in invest_list[:5]
                 )
-                extra_w = f" *(+{len(withdraw_alerts) - 5} more)*" if len(withdraw_alerts) > 5 else ""
-                st.warning(f"🚨 **Withdraw / Reduce Funds ({len(withdraw_alerts)} Markets):** {w_tags}{extra_w}")
+                extra = f" *(+{len(invest_list) - 5} more)*" if len(invest_list) > 5 else ""
+                st.success(f"🟢 **Invest / Buy ({len(invest_list)} Markets):** {tags}{extra}")
             else:
-                st.success("✅ **Withdraw / Exit Monitor:** `0` withdrawal alerts today — all tracked allocations healthy.")
+                lowest = sorted(all_items, key=lambda x: x["ai"]["critical_pct"])[:3]
+                watch_tags = " • ".join(
+                    f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}%`)"
+                    for x in lowest
+                )
+                st.info(
+                    f"🟡 **Invest / Buy (`0` Green `0–39%` Today):** Hold cash or wait for dips — "
+                    f"closest setups: {watch_tags}"
+                )
 
-        with s_col:
-            active_shorts = [r for r in short_signals if r["short_status"] == "SHORT_ACTIVE"]
-            watch_shorts = [r for r in short_signals if r["short_status"] == "SHORT_WATCH"]
+        with col_exit:
+            if high_withdraw:
+                tags = " • ".join(
+                    f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}%` • Exit {x['ai']['withdraw_pct']}%)"
+                    for x in high_withdraw[:4]
+                )
+                extra = f" *(+{len(high_withdraw) - 4} more)*" if len(high_withdraw) > 4 else ""
+                st.warning(f"🚨 **Withdraw Funds ({len(high_withdraw)} High-Risk):** {tags}{extra}")
+            elif partial_trim:
+                tags = " • ".join(
+                    f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}%` • Trim {x['ai']['withdraw_pct']}%)"
+                    for x in partial_trim[:4]
+                )
+                st.warning(f"⚠️ **Partial Trim Only ({len(partial_trim)} Mixed):** {tags}")
+            else:
+                st.success("✅ **Withdraw / Exit (`0` Alerts):** No markets flashing exit warning today.")
+
+        with col_short:
             if active_shorts:
-                s_tags = " • ".join(
-                    f"**{r['name']}** (`{r['short_label']}`)"
-                    for r in active_shorts[:4]
+                tags = " • ".join(
+                    f"**{x['snap']['name']}** (`{(x['ai'].get('short_alpha') or {}).get('label', 'SHORT')}`)"
+                    for x in active_shorts[:4]
                 )
-                st.error(f"📉 **Active Short-Alpha Setups ({len(active_shorts)}):** {s_tags}")
+                st.error(f"📉 **Active Short Setups ({len(active_shorts)}):** {tags}")
             elif watch_shorts:
-                w_s_tags = " • ".join(f"**{r['name']}** (Bear Watch — exit longs preferred)" for r in watch_shorts[:3])
-                st.warning(f"⚠️ **Short-Alpha Scanner:** `0` confirmed active shorts • Watch: {w_s_tags}")
+                tags = " • ".join(
+                    f"**{x['snap']['name']}** (Bear Watch — withdraw preferred)"
+                    for x in watch_shorts[:3]
+                )
+                st.warning(f"⚠️ **Short Scanner:** `0` confirmed shorts • Watch: {tags}")
             else:
-                sq_note = f" ({squeeze_blocked} markets shielded by Squeeze Guard)" if squeeze_blocked else ""
-                st.info(f"🛡️ **Short-Alpha Scanner:** `0` verified non-oversold Death-Trend short signals today{sq_note}.")
-
-        leaders = alloc_result.get("top_leaders", [])
-        if leaders:
-            pills = " • ".join(
-                f"**{r['name']}** (`{r['target_weight_pct']:.1f}%` +{r['rotation_boost_pct']:.1f}% boost)"
-                for r in leaders
-            )
-            st.caption(f"🔄 **Active Cross-Asset Rotation Overweights Today:** {pills}")
+                sq_note = f" ({squeeze_cnt} markets blocked by Squeeze Guard)" if squeeze_cnt else ""
+                st.info(f"🛡️ **Short Scanner (`0` Active):** No clean non-oversold short setups today{sq_note}.")
 
         with st.expander(
-            f"📊 View Live Target Portfolio Weights ({alloc_result['investable_count']} Markets), Withdrawals & Short Matrix",
+            f"📋 View All {len(all_items)} Markets Summary Table (Buy / Withdraw / Short & Stop-Loss Levels)",
             expanded=False,
         ):
-            if rows:
-                chart_col, table_col = st.columns([0.95, 1.45], gap="medium")
-                with chart_col:
-                    pos_rows = [r for r in rows if r["target_weight_pct"] > 0]
-                    if pos_rows:
-                        bar_fig = go.Figure(
-                            go.Bar(
-                                x=[r["target_weight_pct"] for r in reversed(pos_rows)],
-                                y=[r["name"] for r in reversed(pos_rows)],
-                                orientation="h",
-                                marker_color=[
-                                    "#38BDF8" if r["rotation_boost_pct"] >= 0.4 else "#10B981"
-                                    for r in reversed(pos_rows)
-                                ],
-                                text=[f"{r['target_weight_pct']:.1f}%" for r in reversed(pos_rows)],
-                                textposition="outside",
-                            )
-                        )
-                        bar_fig.update_layout(
-                            title=dict(text=f"Live Target Weights ({mode})", font=dict(size=13, color="#E2E8F0")),
-                            height=max(260, len(pos_rows) * 22 + 60),
-                            margin=dict(l=8, r=36, t=34, b=8),
-                            plot_bgcolor="rgba(15, 23, 42, 0.35)",
-                            paper_bgcolor="rgba(0,0,0,0)",
-                            xaxis=dict(title="Weight %", gridcolor="rgba(148, 163, 184, 0.12)", tickfont=dict(size=10, color="#94A3B8")),
-                            yaxis=dict(tickfont=dict(size=10, color="#E2E8F0")),
-                        )
-                        st.plotly_chart(bar_fig, width="stretch", key=f"alloc_bar_{mode}")
-                with table_col:
-                    df_alloc = pd.DataFrame(
-                        [
-                            {
-                                "Market": r["name"],
-                                "Cat": r["category"],
-                                "Crit %": f"{r['critical_pct']:.0f}%",
-                                "Target Wt": f"{r['target_weight_pct']:.1f}%",
-                                "Withdraw / Exit": r["withdraw_action"],
-                                "Short Posture": r["short_label"],
-                            }
-                            for r in rows
-                        ]
-                    )
-                    st.dataframe(df_alloc, hide_index=True, width="stretch")
-
-            if mode == STRATEGY_V4:
-                st.caption(
-                    f"✅ **Verified {bench['window']}:** Equities Sleeve `+{bench['equities_net_ret_pct']:.1f}%` Net (`{bench['equities_sharpe']:.2f}` vs "
-                    f"`{bench['equities_bh_sharpe']:.2f}` B&H Sharpe, `{bench['equities_max_dd_pct']:.1f}%` vs `{bench['equities_bh_max_dd_pct']:.1f}%` DD) • "
-                    f"Active Macro/Crypto/Cyclicals Sleeve `+{bench['macro_net_ret_pct']:.1f}%` Net (`{bench['macro_sharpe']:.2f}` vs `{bench['macro_bh_sharpe']:.2f}` Sharpe, "
-                    f"`{bench['macro_max_dd_pct']:.1f}%` vs `{bench['macro_bh_max_dd_pct']:.1f}%` DD)."
+            ordered = sorted(all_items, key=lambda x: x["ai"]["critical_pct"])
+            table_rows = []
+            for x in ordered:
+                snap = x["snap"]
+                ai = x["ai"]
+                tech = ai.get("technical_metrics") or {}
+                sa = ai.get("short_alpha") or {}
+                sup = tech.get("support_20d")
+                res = tech.get("resistance_20d")
+                st_lvl = tech.get("supertrend")
+                table_rows.append(
+                    {
+                        "Market": snap["name"],
+                        "Cat": snap["category"],
+                        "Live Price": f"{snap['current_price']:,.2f} {snap['currency']}",
+                        "Today": f"{snap['change_pct']:+.2f}%",
+                        "Crit %": f"{ai['critical_pct']:.0f}%",
+                        "Buy / Withdraw Action": ai.get("withdraw_call", ai["action"]),
+                        "Short Signal": sa.get("label", "NO SHORT SIGNAL"),
+                        "20D Support (Stop)": f"{sup:,.2f}" if sup is not None else "N/A",
+                        "Supertrend": f"{st_lvl:,.2f}" if st_lvl is not None else "N/A",
+                        "20D Resistance": f"{res:,.2f}" if res is not None else "N/A",
+                    }
                 )
-            else:
-                st.caption(
-                    f"✅ **Verified {bench['window']}:** Annualized Volatility `{bench['ann_vol_pct']:.1f}%` vs `{bench['bh_ann_vol_pct']:.1f}%` B&H "
-                    f"(`0.83` vs `0.68` Sharpe, `1.07` Sortino, `-18.0%` vs `-24.6%` MaxDD even at `0%` Cash Yield)."
-                )
+            st.dataframe(pd.DataFrame(table_rows), hide_index=True, width="stretch")
 
 
 def render_market_trends_page():
@@ -415,16 +384,6 @@ def render_market_trends_page():
         }
     </style>
     """, unsafe_allow_html=True)
-
-    # Strategy Profile Toggle (V4 Primary Default vs V3 Risk-Balanced / Conservative)
-    strategy_mode = st.radio(
-        "Institutional Portfolio Strategy Profile",
-        [STRATEGY_V4, STRATEGY_V3],
-        index=0,
-        horizontal=True,
-        format_func=lambda m: STRATEGY_PROFILES[m]["label"],
-        key="institutional_strategy_mode",
-    )
 
     # Top Control Bar
     ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([2.1, 1.5, 1.4, 1.2, 1.0])
@@ -471,9 +430,6 @@ def render_market_trends_page():
         all_items = payload["items"]
         errors = payload["errors"]
 
-        alloc_result = compute_portfolio_allocation(all_items, mode=strategy_mode)
-        alloc_map = alloc_result["allocations"]
-
         scored_items = [
             item for item in all_items
             if cat_choice == "ALL" or item["snap"]["category"] == cat_choice
@@ -491,7 +447,7 @@ def render_market_trends_page():
     elif sort_choice == "Withdraw Alerts First (Highest Risk)":
         scored_items.sort(
             key=lambda x: (
-                alloc_map.get(x["snap"]["asset_id"], {}).get("withdraw_pct", 0),
+                x["ai"].get("withdraw_pct", 0),
                 x["ai"]["critical_pct"],
             ),
             reverse=True,
@@ -527,7 +483,7 @@ def render_market_trends_page():
     k3.metric("Buy / Withdraw / Short", f"{invest_count} Invest • {withdraw_count} Exit", f"{hold_count} Trim/Hold • {short_active_cnt} Active Short")
     k4.metric("Live Feed Status", f"{scored_items[0]['snap']['feed_source']}", f"Updated {latest_time}")
 
-    _render_institutional_engine_panel(alloc_result)
+    _render_action_radar_panel(all_items)
     st.markdown("---")
 
     # 2-Column Market Cards Grid
@@ -575,7 +531,7 @@ def render_market_trends_page():
                     fig = _build_trend_chart(snap, timeframe=timeframe, chart_style=chart_style, critical_color=ai["color"])
                     st.plotly_chart(fig, width="stretch", key=f"chart_{snap['asset_id']}_{timeframe}_{chart_style}")
 
-                    # Directly Below Chart: Suggestion + Critical Percentage Meter + Live Strategy Allocation
+                    # Directly Below Chart: Suggestion + Critical Percentage Meter + Buy/Withdraw/Short Pills
                     st.markdown(
                         _render_critical_meter_html(
                             critical_pct=ai["critical_pct"],
@@ -586,11 +542,10 @@ def render_market_trends_page():
                         ),
                         unsafe_allow_html=True,
                     )
-                    if snap["asset_id"] in alloc_map:
-                        st.markdown(
-                            _render_card_allocation_pill(alloc_map[snap["asset_id"]], strategy_mode),
-                            unsafe_allow_html=True,
-                        )
+                    st.markdown(
+                        _render_card_action_pills(ai),
+                        unsafe_allow_html=True,
+                    )
 
                     # Concise 1-2 line explanation
                     st.markdown(

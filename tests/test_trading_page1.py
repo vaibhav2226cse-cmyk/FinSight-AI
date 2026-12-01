@@ -287,20 +287,9 @@ class TestTradingPage1(unittest.TestCase):
             v3["allocations"]["asset_crude_brent"]["base_weight_pct"],
         )
 
-    def test_11_streamlit_page1_v4_and_v3_render_cleanly(self):
+    def test_11_streamlit_page1_renders_clean_action_radar(self):
         from streamlit.testing.v1 import AppTest
 
-        dates = pd.date_range("2025-06-01", periods=140, freq="B")
-        closes = np.linspace(100.0, 118.0, 140)
-        df = pd.DataFrame({
-            "trade_date": dates,
-            "open": closes * 0.998,
-            "high": closes * 1.005,
-            "low": closes * 0.995,
-            "close": closes,
-            "adj_close": closes,
-            "volume": [1e5] * 140,
-        })
         script = (
             "from unittest.mock import patch\n"
             "import pandas as pd\n"
@@ -324,18 +313,17 @@ class TestTradingPage1(unittest.TestCase):
         try:
             at = AppTest.from_file(tmp_script, default_timeout=30)
             at.run()
-            self.assertEqual(len(at.exception), 0, f"V4 Streamlit exceptions: {at.exception}")
-            self.assertGreaterEqual(len(at.radio), 1)
-            self.assertEqual(at.radio[0].value, STRATEGY_V4)
+            self.assertEqual(len(at.exception), 0, f"Page 1 Streamlit exceptions: {at.exception}")
+            # V3/V4 radio toggle should be removed for a clean Buy/Withdraw/Short trader view
+            self.assertEqual(len(at.radio), 0)
             metric_vals = [m.value for m in at.metric]
-            self.assertIn("0.77", metric_vals)
-
-            # Switch to V3 Risk-Balanced / Conservative toggle cleanly
-            at.radio[0].set_value(STRATEGY_V3).run()
-            self.assertEqual(len(at.exception), 0, f"V3 Streamlit exceptions: {at.exception}")
-            self.assertEqual(at.radio[0].value, STRATEGY_V3)
-            metric_vals_v3 = [m.value for m in at.metric]
-            self.assertIn("0.83", metric_vals_v3)
+            self.assertIn("Gold (XAU/USD)", metric_vals)
+            self.assertIn("Bitcoin (BTC)", metric_vals)
+            self.assertIn("2 Invest • 1 Exit", metric_vals)
+            all_md = "\n".join(m.value for m in at.markdown)
+            self.assertIn("Today's Action Radar", all_md)
+            self.assertNotIn("V4:", all_md)
+            self.assertNotIn("V3:", all_md)
         finally:
             if os.path.exists(tmp_script):
                 os.remove(tmp_script)

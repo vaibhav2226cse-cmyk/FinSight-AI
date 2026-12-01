@@ -56,7 +56,7 @@ st.markdown("""
 <div class="top-banner">
     <h1 style="margin:0; font-size:26px; color:#F8FAFC;">📈 FinSight AI — Live Market & Investment Intelligence</h1>
     <p style="margin:4px 0 0 0; font-size:14px; color:#94A3B8;">
-        Page 1: Institutional Regime Engine (V4 Primary Default &bull; V3 Risk-Balanced Toggle) &amp; Critical Risk Meter &bull;
+        Page 1: Live Buy / Wait / Withdraw / Short Signals &amp; Critical Risk Meter &bull;
         Page 2: 30-Year Candle-Trained AI Trading &amp; Finance Chatbot
     </p>
 </div>
