@@ -394,12 +394,12 @@ def _render_institutional_engine_panel(alloc_result: Dict[str, Any]) -> None:
                     f"✅ **Verified {bench['window']}:** Equities Sleeve `+{bench['equities_net_ret_pct']:.1f}%` Net (`{bench['equities_sharpe']:.2f}` vs "
                     f"`{bench['equities_bh_sharpe']:.2f}` B&H Sharpe, `{bench['equities_max_dd_pct']:.1f}%` vs `{bench['equities_bh_max_dd_pct']:.1f}%` DD) • "
                     f"Active Macro/Crypto/Cyclicals Sleeve `+{bench['macro_net_ret_pct']:.1f}%` Net (`{bench['macro_sharpe']:.2f}` vs `{bench['macro_bh_sharpe']:.2f}` Sharpe, "
-                    f"`{bench['macro_max_dd_pct']:.1f}%` vs `{bench['macro_bh_max_dd_pct']:.1f}%` DD) • CSI 300 excluded (`N/A`)."
+                    f"`{bench['macro_max_dd_pct']:.1f}%` vs `{bench['macro_bh_max_dd_pct']:.1f}%` DD)."
                 )
             else:
                 st.caption(
                     f"✅ **Verified {bench['window']}:** Annualized Volatility `{bench['ann_vol_pct']:.1f}%` vs `{bench['bh_ann_vol_pct']:.1f}%` B&H "
-                    f"(`0.83` vs `0.68` Sharpe, `1.07` Sortino, `-18.0%` vs `-24.6%` MaxDD even at `0%` Cash Yield) • CSI 300 excluded (`N/A`)."
+                    f"(`0.83` vs `0.68` Sharpe, `1.07` Sortino, `-18.0%` vs `-24.6%` MaxDD even at `0%` Cash Yield)."
                 )
 
 

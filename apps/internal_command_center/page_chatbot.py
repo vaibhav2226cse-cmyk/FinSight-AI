@@ -98,10 +98,13 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
 
     knowledge = copilot.candle_knowledge.get_knowledge()
     summary = knowledge.get("summary", {})
+    assets_kb = knowledge.get("assets", {})
+    visible_assets = {aid: ap for aid, ap in assets_kb.items() if aid != "asset_csi300"}
     total_bars = summary.get("total_candle_bars", 0)
     min_d = summary.get("min_date", "1990-01-02")
     max_d = summary.get("max_date", "Present")
-    assets_cnt = summary.get("assets_with_history", 0)
+    assets_cnt = sum(1 for ap in visible_assets.values() if ap.get("bars", 0) > 0) or summary.get("assets_with_history", 0)
+    total_tracked = len(visible_assets) or summary.get("total_assets", 20)
     crises_cnt = summary.get("total_crises", 13)
 
     # Top AI & Training Coverage Metrics
@@ -113,7 +116,7 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
     else:
         m1.metric("AI Chatbot Engine", "Local 30Y Quant", "Add GEMINI_API_KEY in .env")
     m2.metric("Candle Training Data", f"{total_bars:,} Bars", f"{min_d} → {max_d}")
-    m3.metric("Markets Indexed", f"{assets_cnt} / {summary.get('total_assets', 21)}", "Indexes • Commodities • Crypto")
+    m3.metric("Markets Indexed", f"{assets_cnt} / {total_tracked}", "Indexes • Commodities • Crypto")
     m4.metric("Crisis & ML Training", f"{crises_cnt} Crises", "20 LSTM/GMM/IsoForest Bundles")
 
     if not copilot.llm_client.is_gemini_online:
@@ -124,9 +127,8 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
         )
 
     # Control Row + Focus Asset Selector
-    assets_kb = knowledge.get("assets", {})
     asset_names = ["Auto-Detect from Question"] + sorted(
-        [ap["name"] for ap in assets_kb.values() if ap.get("name")]
+        [ap["name"] for ap in visible_assets.values() if ap.get("name")]
     )
 
     c1, c2, c3 = st.columns([2.2, 1.0, 1.0])
@@ -154,7 +156,10 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
 
     # Expandable Proof Table of 30-Year DB Candle Training
     with st.expander("🗄️ Inspect 30-Year Candle Training Summary (All Tracked Markets)", expanded=False):
-        rows = copilot.candle_knowledge.get_summary_table_rows()
+        rows = [
+            r for r in copilot.candle_knowledge.get_summary_table_rows()
+            if r.get("Asset") != "CSI 300"
+        ]
         if rows:
             st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         else:

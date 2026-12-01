@@ -42,8 +42,9 @@ class TestTradingPage1(unittest.TestCase):
 
     def test_02_catalog_covers_indexes_commodities_crypto(self):
         catalog = load_asset_catalog()
-        self.assertGreaterEqual(len(catalog), 21)
+        self.assertGreaterEqual(len(catalog), 20)
         ids = {a["id"] for a in catalog}
+        self.assertNotIn("asset_csi300", ids)
         self.assertIn("asset_crude_brent", ids)
         self.assertIn("asset_crude_wti", ids)
         self.assertIn("asset_indiavix", ids)

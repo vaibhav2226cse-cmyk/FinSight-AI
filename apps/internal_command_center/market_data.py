@@ -26,6 +26,7 @@ logger = logging.getLogger("finsight.command_center.market_data")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ASSETS_SEED_PATH = PROJECT_ROOT / "data" / "seeds" / "assets.json"
 DEFAULT_DB_PATH = os.getenv("LOCAL_DB_PATH", str(PROJECT_ROOT / "data" / "storage" / "finsight.duckdb"))
+DASHBOARD_EXCLUDED_ASSET_IDS = {"asset_csi300"}
 
 CATEGORY_META = {
     "INDEX": {"label": "Stock Indexes", "emoji": "📊"},
@@ -48,19 +49,25 @@ MACRO_SERIES_TICKERS = {
 }
 
 
-def load_asset_catalog() -> List[Dict[str, Any]]:
+def load_asset_catalog(include_excluded: bool = False) -> List[Dict[str, Any]]:
     """Load tracked asset definitions from seed catalog (or DuckDB if seed missing)."""
+    records: List[Dict[str, Any]] = []
     if ASSETS_SEED_PATH.exists():
         with open(ASSETS_SEED_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    try:
-        conn = duckdb.connect(DEFAULT_DB_PATH, read_only=True)
-        df = conn.execute("SELECT * FROM assets ORDER BY category, symbol").df()
-        conn.close()
-        return df.to_dict(orient="records")
-    except Exception as exc:
-        logger.warning(f"Failed loading assets catalog: {exc}")
-        return []
+            records = json.load(f)
+    else:
+        try:
+            conn = duckdb.connect(DEFAULT_DB_PATH, read_only=True)
+            df = conn.execute("SELECT * FROM assets ORDER BY category, symbol").df()
+            conn.close()
+            records = df.to_dict(orient="records")
+        except Exception as exc:
+            logger.warning(f"Failed loading assets catalog: {exc}")
+            return []
+
+    if include_excluded:
+        return records
+    return [a for a in records if a.get("id") not in DASHBOARD_EXCLUDED_ASSET_IDS]
 
 
 def load_historical_bars(asset_ids: List[str], limit_per_asset: int = 380) -> Dict[str, pd.DataFrame]:
