@@ -135,5 +135,8 @@ class FinSightCopilot:
             "execution_mode": llm_response["mode"],
             "model_used": llm_response["model_used"],
             "fallback_reason": llm_response.get("fallback_reason"),
+            "chart_bytes": llm_response.get("chart_bytes"),
+            "chart_title": llm_response.get("chart_title"),
+            "chart_filename": llm_response.get("chart_filename"),
             "knowledge_summary": self.candle_knowledge.get_knowledge().get("summary", {}),
         }

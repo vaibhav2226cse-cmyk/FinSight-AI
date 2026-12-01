@@ -134,6 +134,15 @@ class GeminiCopilotClient:
                 "Answer directly in 1 crisp sentence with the key Critical Risk %, signal/action, and figure(s) — NO bullet lists or headings.]"
             )
 
+        chart_payload = structured.get("chart_payload") or {}
+        chart_hint = ""
+        if chart_payload.get("bytes"):
+            chart_hint = (
+                f"\n[VISUAL CHART ATTACHED: A verified chart PNG ('{chart_payload.get('title', 'Market Chart')}') "
+                f"computed directly from DuckDB/live data ({chart_payload.get('summary_text', '')}) IS rendered directly in the chat UI. "
+                "Reference its key figures and NEVER claim you cannot generate charts or images.]"
+            )
+
         user_prompt = (
             f"{history_block}"
             f"TRADER QUESTION: {user_query}\n\n"
@@ -141,7 +150,7 @@ class GeminiCopilotClient:
             f"{context_text}\n"
             f"=====================================================\n\n"
             f"Answer the trader's question clearly, accurately, and practically using the verified data above."
-            f"{format_hint}"
+            f"{format_hint}{chart_hint}"
         )
 
         fallback_reason: Optional[str] = None
@@ -166,6 +175,9 @@ class GeminiCopilotClient:
                             "model_used": candidate_model,
                             "mode": "GEMINI_ONLINE",
                             "fallback_reason": None,
+                            "chart_bytes": chart_payload.get("bytes"),
+                            "chart_title": chart_payload.get("title"),
+                            "chart_filename": chart_payload.get("filename"),
                         }
                 except Exception as e:
                     err_str = str(e)
@@ -209,26 +221,43 @@ class GeminiCopilotClient:
         concise_requested = bool(routed.get("concise_requested"))
         db_summary = structured.get("db_summary", {})
 
+        chart_payload = structured.get("chart_payload") or {}
+        chart_extras = {
+            "chart_bytes": chart_payload.get("bytes"),
+            "chart_title": chart_payload.get("title"),
+            "chart_filename": chart_payload.get("filename"),
+        }
+
         lines: List[str] = []
 
         # 0. Casual greetings / conversational openers (no data dump)
         if intent == "GREETING":
             total_bars = db_summary.get("total_candle_bars", 0)
-            assets_cnt = db_summary.get("assets_with_history", 21)
-            lines.append(
-                f"Hi! I'm **FinSight AI**, your trading & market intelligence assistant covering "
-                f"**{assets_cnt} global markets** and **{total_bars:,} daily candles** of market history."
-            )
-            lines.append(
-                "Ask me anything in plain language — for example: *\"Should I invest in Nifty 50 right now?\"*, "
-                "*\"Which market looks safest today?\"*, *\"Compare Gold vs S&P 500 in 2020\"*, or *\"Explain RSI and stop-loss\"*."
-            )
+            assets_cnt = sum(1 for k in structured.get("db_summary", {}) if False) or db_summary.get("assets_with_history", 20)
+            if chart_payload.get("bytes"):
+                lines.append(
+                    f"Yes! I generate data-backed **PNG chart images** directly from your **{total_bars:,} historical candle bars** "
+                    "and live prices — including side-by-side market comparisons, Price + Moving Average + RSI charts, and live Critical Risk bars."
+                )
+                lines.append(
+                    f"Here is a sample chart (**{chart_payload.get('title', 'Market Chart')}**). Ask for any comparison or market chart (e.g., *\"Plot Bitcoin 1Y chart with RSI\"* or *\"Compare Nifty 50 vs S&P 500 chart\"*)."
+                )
+            else:
+                lines.append(
+                    f"Hi! I'm **FinSight AI**, your trading & market intelligence assistant covering "
+                    f"**{assets_cnt} global markets** and **{total_bars:,} daily candles** of market history."
+                )
+                lines.append(
+                    "Ask me anything in plain language — for example: *\"Give me a chart comparing Sensex and Nifty\"*, "
+                    "*\"Should I invest in Nifty 50 right now?\"*, *\"Compare Gold vs S&P 500 in 2020\"*, or *\"Explain RSI and stop-loss\"*."
+                )
             return {
                 "answer": "\n\n".join(lines),
                 "sources_cited": sources,
                 "model_used": "FinSight-30Y-Quant-Analyst-v3",
                 "mode": "LOCAL_SYNTHESIS",
                 "fallback_reason": fallback_reason,
+                **chart_extras,
             }
 
         # 0b. Explicit single-line / concise reply request
@@ -241,6 +270,7 @@ class GeminiCopilotClient:
                     "model_used": "FinSight-30Y-Quant-Analyst-v3",
                     "mode": "LOCAL_SYNTHESIS",
                     "fallback_reason": fallback_reason,
+                    **chart_extras,
                 }
 
         # 1. Investment Decision / Global Ranking Questions
@@ -380,6 +410,7 @@ class GeminiCopilotClient:
             "model_used": "FinSight-30Y-Quant-Analyst-v3",
             "mode": "LOCAL_SYNTHESIS",
             "fallback_reason": fallback_reason,
+            **chart_extras,
         }
 
     @staticmethod

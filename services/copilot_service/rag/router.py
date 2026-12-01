@@ -174,28 +174,31 @@ class QueryRouter:
     _NON_ASSET_STOPWORDS = {
         "about", "after", "again", "before", "below", "between", "brief", "briefly",
         "chart", "charts", "check", "clear", "could", "count", "crash", "crashes",
-        "daily", "during", "early", "enough", "enter", "entry", "every", "explain",
-        "falling", "first", "focus", "future", "futures", "global", "great", "green",
-        "higher", "history", "index", "indexes", "indices", "invest", "investing",
-        "large", "latest", "level", "levels", "lines", "lower", "macro", "major",
-        "market", "markets", "means", "money", "month", "months", "never", "normal",
-        "other", "overall", "panic", "percent", "percentage", "picks", "place",
-        "please", "point", "price", "prices", "profit", "quick", "quickly", "rally",
-        "ratio", "really", "recent", "report", "return", "returns", "rising", "safest",
-        "scale", "score", "setup", "share", "shares", "short", "should", "signal",
-        "signals", "simple", "single", "since", "small", "smart", "solid", "start",
-        "state", "status", "stock", "stocks", "strategy", "strong", "summary", "swing",
-        "table", "thank", "thanks", "their", "there", "these", "thing", "think",
-        "those", "three", "today", "total", "trade", "trades", "trading", "trend",
-        "trends", "under", "until", "using", "value", "versus", "watch", "where",
-        "which", "while", "whose", "within", "worth", "would", "years", "yield",
+        "daily", "diagram", "draw", "during", "early", "enough", "enter", "entry",
+        "every", "explain", "falling", "first", "focus", "future", "futures",
+        "global", "graph", "graphs", "great", "green", "higher", "history", "image",
+        "images", "index", "indexes", "indices", "invest", "investing", "large",
+        "latest", "level", "levels", "lines", "lower", "macro", "major", "market",
+        "markets", "means", "money", "month", "months", "never", "normal", "other",
+        "overall", "panic", "percent", "percentage", "picks", "picture", "place",
+        "please", "plot", "plots", "point", "price", "prices", "profit", "quick",
+        "quickly", "rally", "ratio", "really", "recent", "report", "return",
+        "returns", "rising", "safest", "scale", "score", "setup", "share", "shares",
+        "short", "should", "signal", "signals", "simple", "single", "since",
+        "small", "smart", "solid", "start", "state", "status", "stock", "stocks",
+        "strategy", "strong", "summary", "swing", "table", "thank", "thanks",
+        "their", "there", "these", "thing", "think", "those", "three", "today",
+        "total", "trade", "trades", "trading", "trend", "trends", "under", "until",
+        "using", "value", "versus", "visual", "visualise", "visualize", "watch",
+        "where", "which", "while", "whose", "within", "worth", "would", "years",
+        "yield",
     }
 
     @classmethod
     def route_query(cls, query: str) -> Dict[str, Any]:
         """
         Analyze query text to extract primary intent, target assets (including minor typos),
-        category filter, years, historical crises, and formatting/brevity cues.
+        category filter, years, historical crises, and formatting/chart cues.
         """
         q_lower = query.lower().strip()
         concise_requested = bool(
@@ -205,6 +208,30 @@ class QueryRouter:
                 q_lower,
             )
         )
+        wants_chart = bool(
+            re.search(
+                r"\b(chart|charts|graph|graphs|plot|plots|image|images|diagram|"
+                r"visual|visualize|visualise|draw|picture|png|candlestick|trendline)\b",
+                q_lower,
+            )
+        )
+        chart_horizon = None
+        if re.search(r"\b(30\s*y|30[- ]year|20\s*y|20[- ]year|all[- ]time|full history|max history|multi[- ]decade)\b", q_lower):
+            chart_horizon = "ALL"
+        elif re.search(r"\b(10\s*y|10[- ]year|decade)\b", q_lower):
+            chart_horizon = "10Y"
+        elif re.search(r"\b(5\s*y|5[- ]year)\b", q_lower):
+            chart_horizon = "5Y"
+        elif re.search(r"\b(3\s*y|3[- ]year)\b", q_lower):
+            chart_horizon = "3Y"
+        elif re.search(r"\b(1\s*y|1[- ]year|12\s*m|12[- ]month)\b", q_lower):
+            chart_horizon = "1Y"
+        elif re.search(r"\b(6\s*m|6[- ]month)\b", q_lower):
+            chart_horizon = "6M"
+        elif re.search(r"\b(3\s*m|3[- ]month)\b", q_lower):
+            chart_horizon = "3M"
+        elif re.search(r"\b(1\s*m|1[- ]month)\b", q_lower):
+            chart_horizon = "1M"
 
         # 1. Extract Asset Entities (longest aliases first, plus safe typo recovery)
         detected_assets: List[str] = []
@@ -287,6 +314,7 @@ class QueryRouter:
                 not q_clean
                 or q_clean in cls._GREETING_EXACT
                 or (len(q_tokens) <= 4 and all(t in cls._GREETING_TOKENS for t in q_tokens))
+                or (wants_chart and any(p in q_lower for p in ("can you", "generate image", "generate chart", "make image", "create image")))
             )
         ):
             return {
@@ -297,6 +325,8 @@ class QueryRouter:
                 "matched_events": [],
                 "asks_all_markets": False,
                 "concise_requested": concise_requested,
+                "wants_chart": wants_chart,
+                "chart_horizon": chart_horizon,
                 "recommended_sources": ["candle_knowledge_30y"],
                 "raw_query": query,
             }
@@ -348,6 +378,8 @@ class QueryRouter:
             "matched_events": matched_events,
             "asks_all_markets": asks_all_markets,
             "concise_requested": concise_requested,
+            "wants_chart": wants_chart,
+            "chart_horizon": chart_horizon,
             "recommended_sources": source_map.get(detected_intent, ["candle_knowledge_30y"]),
             "raw_query": query,
         }

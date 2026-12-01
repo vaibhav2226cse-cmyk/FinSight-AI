@@ -267,6 +267,60 @@ class TestTradingPage2Chatbot(unittest.TestCase):
         self.assertNotEqual(res_fb["model_used"], "gemini-2.5-flash")
         self.assertIn("gemini-2.5-flash", fc_client._dead_models)
 
+    def test_08_chart_image_generation_for_comparison_single_and_scanner(self):
+        import io
+        from PIL import Image
+
+        # 1. Comparison PNG (Sensex vs Nifty)
+        res_cmp = self.copilot.query("Give me a chart and comparison of sensex and nifty")
+        self.assertEqual(set(res_cmp["detected_assets"]), {"asset_sensex", "asset_nifty50"})
+        self.assertIsNotNone(res_cmp.get("chart_bytes"))
+        self.assertTrue(res_cmp["chart_bytes"].startswith(b"\x89PNG"))
+        img_cmp = Image.open(io.BytesIO(res_cmp["chart_bytes"]))
+        self.assertGreater(img_cmp.width, 1000)
+        self.assertGreater(img_cmp.height, 600)
+
+        # 2. Single-asset 1Y Price + RSI PNG
+        res_single = self.copilot.query("Plot a 1Y chart of Gold with moving averages")
+        self.assertIsNotNone(res_single.get("chart_bytes"))
+        self.assertTrue(res_single["chart_bytes"].startswith(b"\x89PNG"))
+
+        # 3. Sample chart when asked "can you generate images?"
+        res_img_cap = self.copilot.query("Can you generate images?")
+        self.assertIsNotNone(res_img_cap.get("chart_bytes"))
+        self.assertTrue(res_img_cap["chart_bytes"].startswith(b"\x89PNG"))
+
+        # 4. Live Critical Risk Scanner chart
+        mock_live = [
+            {
+                "snap": {
+                    "asset_id": "asset_gold",
+                    "name": "Gold (XAU/USD)",
+                    "category": "COMMODITY",
+                    "currency": "USD",
+                    "current_price": 3690.0,
+                    "change_pct": 0.4,
+                    "merged_df": self.storage.get_prices("asset_gold").tail(200),
+                },
+                "ai": {"critical_pct": 28.0, "action": "INVEST", "summary_line": "Healthy.", "reasons": []},
+            },
+            {
+                "snap": {
+                    "asset_id": "asset_btc",
+                    "name": "Bitcoin (BTC)",
+                    "category": "CRYPTO",
+                    "currency": "USD",
+                    "current_price": 61200.0,
+                    "change_pct": -1.5,
+                    "merged_df": self.storage.get_prices("asset_btc").tail(200),
+                },
+                "ai": {"critical_pct": 74.0, "action": "DO NOT INVEST", "summary_line": "High risk.", "reasons": []},
+            },
+        ]
+        res_scan = self.copilot.query("Plot a live risk chart across all markets", live_items=mock_live)
+        self.assertIsNotNone(res_scan.get("chart_bytes"))
+        self.assertTrue(res_scan["chart_bytes"].startswith(b"\x89PNG"))
+
 
 if __name__ == "__main__":
     unittest.main()

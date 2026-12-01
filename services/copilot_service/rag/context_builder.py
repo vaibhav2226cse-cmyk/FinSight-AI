@@ -24,6 +24,11 @@ from services.copilot_service.rag.candle_knowledge import (
     CandleKnowledgeEngine,
     open_read_connection,
 )
+from services.copilot_service.rag.chart_generator import (
+    generate_comparison_chart_png,
+    generate_risk_scanner_chart_png,
+    generate_single_asset_chart_png,
+)
 from services.copilot_service.rag.finance_kb import match_kb_topics
 
 
@@ -170,20 +175,39 @@ class ContextBuilder:
                 "structured_data": {"routed": routed_query},
             }
 
+        wants_chart: bool = bool(routed_query.get("wants_chart", False))
+        chart_horizon: Optional[str] = routed_query.get("chart_horizon")
+
         if intent == "GREETING":
             knowledge = self.candle_knowledge.get_knowledge()
             db_summary = knowledge.get("summary", {})
+            chart_payload = None
+            sources_greeting = ["DuckDB: 30Y Candle Knowledge Index"]
+            if wants_chart:
+                sample_series = []
+                for aid, nm in (("asset_sensex", "BSE Sensex 30"), ("asset_nifty50", "Nifty 50 Index")):
+                    df_full = self._get_full_history_for_chart(aid, None)
+                    if not df_full.empty:
+                        sample_series.append({"asset_id": aid, "name": nm, "df": df_full})
+                if len(sample_series) >= 2:
+                    chart_payload = generate_comparison_chart_png(sample_series, horizon="5Y")
+                if chart_payload:
+                    sources_greeting.append("FinSight Chart Engine (PNG)")
             return {
                 "context_text": (
                     f"User sent a conversational greeting: '{raw_query}'.\n"
-                    f"Available coverage: {db_summary.get('total_assets', 21)} global markets "
+                    f"Available coverage: {db_summary.get('total_assets', 20)} global markets "
                     f"({db_summary.get('total_candle_bars', 0):,} daily candle bars, "
                     f"{db_summary.get('min_date', '1950-01-03')} to {db_summary.get('max_date', 'present')}), "
-                    f"{db_summary.get('total_crises', 27)} historical crises, live Critical Risk %, and ML models."
+                    f"{db_summary.get('total_crises', 27)} historical crises, live Critical Risk %, and PNG chart generation."
                 ),
-                "sources_cited": ["DuckDB: 30Y Candle Knowledge Index"],
+                "sources_cited": sources_greeting,
                 "routed_intent": "GREETING",
-                "structured_data": {"routed": routed_query, "db_summary": db_summary},
+                "structured_data": {
+                    "routed": routed_query,
+                    "db_summary": db_summary,
+                    "chart_payload": chart_payload,
+                },
             }
 
         knowledge = self.candle_knowledge.get_knowledge()
@@ -579,6 +603,24 @@ class ContextBuilder:
 
         full_context_text = "\n\n".join(context_sections)
 
+        # 7. Data-Driven Visual Chart PNG Generation (Comparison / Single Asset + RSI / Live Risk Scanner)
+        chart_payload = self._maybe_build_chart(
+            routed_query=routed_query,
+            intent=intent,
+            wants_chart=wants_chart,
+            chart_horizon=chart_horizon,
+            extracted_years=extracted_years,
+            asks_all_markets=asks_all_markets,
+            structured_assets=structured_assets,
+            live_by_id=live_by_id,
+            live_rankings=live_rankings,
+        )
+        if chart_payload:
+            full_context_text += (
+                f"\n\n### 📈 Generated Visual Chart\n- **{chart_payload['title']}**: {chart_payload['summary_text']}"
+            )
+            sources_cited.append("FinSight Chart Engine (PNG)")
+
         return {
             "context_text": full_context_text,
             "sources_cited": list(dict.fromkeys(sources_cited)),
@@ -591,5 +633,84 @@ class ContextBuilder:
                 "correlations": matched_correlations,
                 "crises": matched_crises_data,
                 "kb_matches": kb_matches,
+                "chart_payload": chart_payload,
             },
         }
+
+    def _get_full_history_for_chart(
+        self,
+        asset_id: str,
+        live_item: Optional[Dict[str, Any]],
+    ) -> pd.DataFrame:
+        """Merge full DuckDB price history with any fresher live candle rows."""
+        db_df = self._get_recent_prices(asset_id, limit=25000)
+        live_df = pd.DataFrame()
+        if live_item and live_item.get("snap"):
+            mdf = live_item["snap"].get("merged_df")
+            if mdf is not None and not mdf.empty:
+                live_df = mdf.copy()
+
+        frames = []
+        for f in (db_df, live_df):
+            if f is not None and not f.empty:
+                tmp = f.copy()
+                tmp["trade_date"] = pd.to_datetime(tmp["trade_date"]).dt.normalize()
+                cols = [c for c in ("trade_date", "open", "high", "low", "close", "adj_close", "volume") if c in tmp.columns]
+                frames.append(tmp[cols])
+        if not frames:
+            return pd.DataFrame()
+        comb = pd.concat(frames, ignore_index=True)
+        return comb.sort_values("trade_date").drop_duplicates(subset=["trade_date"], keep="last").reset_index(drop=True)
+
+    def _maybe_build_chart(
+        self,
+        routed_query: Dict[str, Any],
+        intent: str,
+        wants_chart: bool,
+        chart_horizon: Optional[str],
+        extracted_years: List[int],
+        asks_all_markets: bool,
+        structured_assets: List[Dict[str, Any]],
+        live_by_id: Dict[str, Dict[str, Any]],
+        live_rankings: List[Dict[str, Any]],
+    ) -> Optional[Dict[str, Any]]:
+        detected_assets = routed_query.get("detected_assets", [])
+        is_compare = intent == "HISTORICAL_COMPARE" and len(detected_assets) >= 2
+        if not wants_chart and not is_compare:
+            return None
+
+        try:
+            if (asks_all_markets or (not detected_assets and not routed_query.get("category_filter"))) and live_rankings:
+                return generate_risk_scanner_chart_png(live_rankings)
+
+            if len(structured_assets) >= 2:
+                series = []
+                for a in structured_assets[:4]:
+                    aid = a["asset_id"]
+                    df_full = self._get_full_history_for_chart(aid, live_by_id.get(aid))
+                    if not df_full.empty:
+                        series.append({"asset_id": aid, "name": a["name"], "df": df_full})
+                if len(series) >= 2:
+                    return generate_comparison_chart_png(
+                        series,
+                        horizon=chart_horizon,
+                        extracted_years=extracted_years,
+                    )
+
+            if structured_assets:
+                a = structured_assets[0]
+                aid = a["asset_id"]
+                df_full = self._get_full_history_for_chart(aid, live_by_id.get(aid))
+                if not df_full.empty:
+                    return generate_single_asset_chart_png(
+                        asset_id=aid,
+                        asset_name=a["name"],
+                        currency=a.get("currency", "USD"),
+                        df=df_full,
+                        horizon=chart_horizon,
+                        extracted_years=extracted_years,
+                        live_info=a.get("live"),
+                    )
+        except Exception:
+            return None
+        return None

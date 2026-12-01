@@ -82,7 +82,27 @@ def _process_user_prompt(
         "role": "assistant",
         "content": res["answer"],
         "meta": _format_assistant_meta(res),
+        "chart_bytes": res.get("chart_bytes"),
+        "chart_title": res.get("chart_title"),
+        "chart_filename": res.get("chart_filename"),
     })
+
+
+def _render_assistant_message(msg: Dict[str, Any], key_prefix: str) -> None:
+    """Render an assistant chat message cleanly with optional PNG chart image & download."""
+    st.markdown(msg["content"])
+    chart_bytes = msg.get("chart_bytes")
+    if chart_bytes:
+        st.image(chart_bytes, caption=msg.get("chart_title"), width="stretch")
+        st.download_button(
+            "⬇️ Download Chart Image (PNG)",
+            data=chart_bytes,
+            file_name=msg.get("chart_filename") or "finsight_chart.png",
+            mime="image/png",
+            key=f"dl_chart_{key_prefix}",
+        )
+    if msg.get("meta"):
+        st.caption(msg["meta"])
 
 
 def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> None:
@@ -174,8 +194,8 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
                     f"Welcome! I am **FinSight AI Trading & Market Assistant**, trained on **{total_bars:,} daily candle bars "
                     f"({min_d} to {max_d})** across **{assets_cnt} global markets** (Stock Indexes, Commodities, Crypto), "
                     f"**{crises_cnt} historical market crashes**, live Critical Risk scores, and trading/risk strategy principles.\n\n"
-                    "Ask me anything about **which markets look best to buy/avoid right now**, **30-year historical returns & drawdowns**, "
-                    "**how RSI / MACD / Supertrend signals performed historically**, or **trading concepts & position sizing**."
+                    "Ask me anything about **which markets look best to buy/avoid right now**, **comparisons & charts (e.g. 'chart comparing Sensex and Nifty')**, "
+                    "**30-year historical returns & drawdowns**, **RSI / MACD / Supertrend performance**, or **trading concepts & position sizing**."
                 ),
             }
         ]
@@ -197,15 +217,16 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
     st.markdown("---")
 
     # Render Chat Thread
-    for msg in st.session_state.trading_chat_history:
+    for idx, msg in enumerate(st.session_state.trading_chat_history):
         with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            if msg.get("meta"):
-                st.caption(msg["meta"])
+            if msg["role"] == "assistant":
+                _render_assistant_message(msg, key_prefix=f"hist_{idx}")
+            else:
+                st.markdown(msg["content"])
 
     # Live Chat Input Box
     user_input = st.chat_input(
-        "Ask about live opportunities, 30Y market history, 2008/2020 crashes, RSI/MACD, stop-losses, or finance...",
+        "Ask for charts ('compare Sensex & Nifty chart'), live opportunities, 30Y history, crashes, or RSI...",
         key="page2_trading_chat_input",
     )
     if user_input and user_input.strip():
@@ -216,6 +237,7 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
         _process_user_prompt(copilot, clean_q, focus_asset, live_items)
         last_reply = st.session_state.trading_chat_history[-1]
         with st.chat_message("assistant"):
-            st.markdown(last_reply["content"])
-            if last_reply.get("meta"):
-                st.caption(last_reply["meta"])
+            _render_assistant_message(
+                last_reply,
+                key_prefix=f"live_{len(st.session_state.trading_chat_history)}",
+            )
