@@ -48,8 +48,11 @@ class QueryRouter:
         ],
         "PREDICTION_SCENARIO": [
             "predict", "forecast", "what could happen", "scenario", "outlook",
-            "target price", "next 5 days", "next day", "1 month", "probabilities",
-            "where is it going", "lstm", "regime",
+            "target price", "next 5 days", "next day", "1 month", "2 month", "2 months",
+            "3 month", "3 months", "next month", "upcoming 3 months", "which month",
+            "after how much time", "monthwise", "month-by-month", "month by month",
+            "future", "futures", "options", "f&o", "expiry", "angel one",
+            "probabilities", "where is it going", "lstm", "regime",
         ],
         "QUANT_RISK": [
             "var", "cvar", "value at risk", "sharpe", "sortino", "drawdown",
@@ -215,6 +218,17 @@ class QueryRouter:
                 q_lower,
             )
         )
+        wants_monthly_outlook = bool(
+            re.search(
+                r"\b(f&o|fno|futures?|options?|expir(?:y|ies)|month[- ]?(?:by[- ]?month|wise)|monthwise|"
+                r"upcoming\s+3\s+months?|next\s+3\s+months?|which\s+month|after\s+how\s+(?:much\s+time|long|many\s+months)|"
+                r"will\s+(?:it\s+)?give\s+profit|"
+                r"(?:1|2|3|one|two|three)\s+months?\s+(?:profit|outlook|forecast|prediction|predictions|target|expiry))\b",
+                q_lower,
+            )
+            or re.search(r"\b1\s*m\b.*\b2\s*m\b.*\b3\s*m\b", q_lower)
+            or (re.search(r"\b1\s+month\b", q_lower) and re.search(r"\b(?:2|3)\s+months?\b", q_lower))
+        )
         chart_horizon = None
         if re.search(r"\b(30\s*y|30[- ]year|20\s*y|20[- ]year|all[- ]time|full history|max history|multi[- ]decade)\b", q_lower):
             chart_horizon = "ALL"
@@ -326,6 +340,7 @@ class QueryRouter:
                 "asks_all_markets": False,
                 "concise_requested": concise_requested,
                 "wants_chart": wants_chart,
+                "wants_monthly_outlook": False,
                 "chart_horizon": chart_horizon,
                 "recommended_sources": ["candle_knowledge_30y"],
                 "raw_query": query,
@@ -379,6 +394,7 @@ class QueryRouter:
             "asks_all_markets": asks_all_markets,
             "concise_requested": concise_requested,
             "wants_chart": wants_chart,
+            "wants_monthly_outlook": wants_monthly_outlook,
             "chart_horizon": chart_horizon,
             "recommended_sources": source_map.get(detected_intent, ["candle_knowledge_30y"]),
             "raw_query": query,

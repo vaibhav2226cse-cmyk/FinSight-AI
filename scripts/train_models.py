@@ -128,9 +128,12 @@ def train_and_save_all(
         for rep in status.get("reports", []):
             acc1 = rep.get("oos_accuracy_1d", "N/A")
             acc5 = rep.get("oos_accuracy_5d", "N/A")
+            acc21 = rep.get("oos_accuracy_21d", "N/A")
+            acc42 = rep.get("oos_accuracy_42d", "N/A")
+            acc63 = rep.get("oos_accuracy_63d", "N/A")
             print(
                 f"      ✓ {rep['asset_id']:<18} | rows={rep.get('trained_rows', 0):<5} "
-                f"| until={rep.get('trained_until')} | 1D OOS={acc1}% | 5D OOS={acc5}%"
+                f"| until={rep.get('trained_until')} | 1D={acc1}% | 5D={acc5}% | 1M={acc21}% | 2M={acc42}% | 3M={acc63}%"
             )
         ksum = status["knowledge_summary"]
         print(

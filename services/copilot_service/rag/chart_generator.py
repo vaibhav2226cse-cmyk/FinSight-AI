@@ -358,3 +358,108 @@ def generate_risk_scanner_chart_png(live_rankings: List[Dict[str, Any]]) -> Opti
         "filename": "finsight_live_risk_scanner.png",
         "summary_text": f"Risk ranking across {len(ordered)} markets plotted (green <=39%, red >=60%).",
     }
+
+
+def generate_three_month_forecast_chart_png(
+    asset_name: str,
+    asset_id: str,
+    currency: str,
+    df: pd.DataFrame,
+    outlook: Dict[str, Any],
+    live_info: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Generate a dual-panel PNG chart showing the trailing 3M close history projected
+    into Month 1 / Month 2 / Month 3 expected target path + interquartile cone, paired
+    with a Month-by-Month F&O Upside Probability bar panel.
+    """
+    if not outlook or not outlook.get("eligible") or not outlook.get("months") or df.empty:
+        return None
+
+    hist = df.copy()
+    hist["trade_date"] = pd.to_datetime(hist["trade_date"])
+    hist = hist.sort_values("trade_date").drop_duplicates(subset=["trade_date"], keep="last").tail(63).reset_index(drop=True)
+    if hist.empty:
+        return None
+
+    last_date = hist["trade_date"].iloc[-1]
+    live_price = float((live_info or {}).get("price") or hist["close"].iloc[-1])
+
+    months = sorted(outlook["months"], key=lambda m: int(m["month"]))
+    best_m = int(outlook.get("best_month", 0) or 0)
+
+    proj_dates = [last_date] + [last_date + pd.Timedelta(days=30 * int(m["month"])) for m in months]
+    proj_mid = [live_price] + [float(m["target_price"]) for m in months]
+    proj_low = [live_price] + [float(m["range_low_price"]) for m in months]
+    proj_high = [live_price] + [float(m["range_high_price"]) for m in months]
+
+    fig = Figure(figsize=(10.2, 5.9), dpi=160, facecolor=BG_OUTER)
+    gs = fig.add_gridspec(2, 1, height_ratios=[2.35, 1.25], hspace=0.36)
+    ax_p = fig.add_subplot(gs[0])
+    ax_b = fig.add_subplot(gs[1])
+    _apply_dark_style(ax_p)
+    _apply_dark_style(ax_b)
+
+    # Top panel: recent 3M history + forward 1M/2M/3M trajectory cone
+    ax_p.plot(hist["trade_date"], hist["close"].astype(float), color="#38BDF8", linewidth=1.8, label="Last 3M Close")
+    ax_p.plot(proj_dates, proj_mid, color="#10B981", linewidth=2.2, linestyle="-", marker="o", markersize=6, label="Modeled Path (1M/2M/3M)")
+    ax_p.fill_between(proj_dates, proj_low, proj_high, color="#10B981", alpha=0.14, label="25%–75% Outcome Cone")
+    ax_p.axvline(last_date, color="#64748B", linestyle=":", linewidth=1.0)
+
+    for m, dt, mid in zip(months, proj_dates[1:], proj_mid[1:]):
+        m_num = int(m["month"])
+        is_best = m_num == best_m
+        marker_col = "#FBBF24" if is_best else "#34D399"
+        if is_best:
+            ax_p.scatter([dt], [mid], color="#FBBF24", s=95, zorder=5, marker="*")
+        prefix = "★ BEST " if is_best else ""
+        ax_p.annotate(
+            f"{prefix}{m_num}M: {mid:,.1f}\n({m['cum_return_pct']:+.1f}%)",
+            xy=(dt, mid),
+            xytext=(0, 10),
+            textcoords="offset points",
+            ha="center",
+            color=marker_col,
+            fontsize=8.0,
+            fontweight="bold" if is_best else "normal",
+        )
+
+    ax_p.set_ylabel(f"Price ({currency})", color=TEXT_MUTED, fontsize=9)
+    ax_p.legend(loc="upper left", facecolor="#0B1120", edgecolor="#334155", labelcolor=TEXT_MAIN, fontsize=8.0)
+    _format_date_axis(ax_p, pd.Series(list(hist["trade_date"]) + proj_dates[1:]))
+
+    # Bottom panel: 1M / 2M / 3M Upside Probability & Dip annotation
+    labels = [m["label"] for m in months]
+    probs = [float(m["prob_up_pct"]) for m in months]
+    bar_cols = ["#10B981" if int(m["month"]) == best_m else "#38BDF8" for m in months]
+    bars = ax_b.bar(labels, probs, color=bar_cols, width=0.48, edgecolor="none")
+    ax_b.axhline(50.0, color="#F59E0B", linestyle="--", linewidth=1.0, alpha=0.85, label="50% Coin-Flip Line")
+    ax_b.set_ylim(0, 105)
+    ax_b.set_ylabel("Upside Odds %", color=TEXT_MUTED, fontsize=9)
+    for bar, m in zip(bars, months):
+        p_val = float(m["prob_up_pct"])
+        tag = f"{p_val:.0f}% Up  ({m['cum_return_pct']:+.1f}% | Dip ~{m['typical_dip_pct']:.1f}%)"
+        ax_b.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            min(96.0, p_val + 3.0),
+            tag,
+            ha="center",
+            va="bottom",
+            color=TEXT_MAIN,
+            fontsize=8.2,
+            fontweight="bold" if int(m["month"]) == best_m else "normal",
+        )
+
+    best_lbl = outlook.get("best_window_label", "WAIT / MIXED")
+    title_str = f"{asset_name} — 3-Month F&O Profit Trajectory & Expiry Odds (Best: {best_lbl})"
+    fig.suptitle(title_str, color=TEXT_MAIN, fontsize=12.0, fontweight="bold", x=0.06, ha="left", y=0.97)
+    ax_p.set_title(outlook.get("advice_line", ""), color=TEXT_MUTED, fontsize=8.6, loc="left", pad=8)
+    fig.text(0.97, 0.015, "FinSight AI • Multi-Horizon LSTM + 30Y Analog Cone", color="#64748B", fontsize=7.5, ha="right")
+    fig.subplots_adjust(left=0.08, right=0.97, top=0.88, bottom=0.09)
+
+    return {
+        "bytes": _figure_to_png_bytes(fig),
+        "title": title_str,
+        "filename": f"finsight_{asset_id.replace('asset_', '')}_3m_fo_outlook.png",
+        "summary_text": f"3-Month F&O Outlook for {asset_name}: Best Pick {best_lbl} | {outlook.get('advice_line', '')}",
+    }

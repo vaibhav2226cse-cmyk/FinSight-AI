@@ -22,6 +22,7 @@ import pandas as pd
 from services.analytics_engine.macro.macro_signals import MacroSignalEngine
 from services.analytics_engine.metrics.risk_metrics import RiskMetricsEngine
 from services.analytics_engine.technical.indicators import TechnicalIndicatorEngine
+from services.ml_engine.models.monthly_outlook import compute_three_month_outlook
 from services.ml_engine.serving.model_registry import (
     ModelRegistryService,
     sanitize_positive_price_series,
@@ -690,6 +691,18 @@ def score_asset_with_ai(
         macro_metrics=macro_metrics,
     )
     model_meta = intel.get("model_metadata", {}) if intel else {}
+    monthly_fo_outlook = compute_three_month_outlook(
+        asset_id=asset_id,
+        category=category,
+        live_price=live_price,
+        df=merged_df,
+        trend_forecast=trend if has_full_ml else None,
+        analog_stats=model_meta.get("monthly_analog_stats"),
+        regime=curr_regime,
+        rsi_14=tech_metrics.get("rsi_14"),
+        above_200=tech_metrics.get("above_200"),
+        critical_pct=critical_pct,
+    )
 
     return {
         "critical_pct": critical_pct,
@@ -709,6 +722,7 @@ def score_asset_with_ai(
         "anomaly_level": alert_lvl if has_full_ml else "INFO",
         "anomaly_type": anom_type if has_full_ml else "NORMAL",
         "trend_forecast": trend if has_full_ml else None,
+        "monthly_fo_outlook": monthly_fo_outlook,
         "model_metadata": model_meta,
         "technical_metrics": tech_metrics,
         "volatility_metrics": vol_metrics,

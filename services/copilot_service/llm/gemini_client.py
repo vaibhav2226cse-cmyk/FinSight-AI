@@ -26,6 +26,7 @@ CORE RULES:
    - 0–24%: STRONG INVEST | 25–39%: INVEST | 40–59%: WAIT / HOLD | 60–74%: DO NOT INVEST | 75–100%: STAY AWAY.
 4. RISK TRANSPARENCY: Present forecasts and backtest win rates strictly as historical probabilities — never guarantee profits. Highlight key support/Supertrend stop-loss levels, max drawdowns, and sensible position sizing when advising on entries/exits.
 5. ADAPTIVE FORMAT & LENGTH: Match your format and length strictly to the user's question. For simple greetings ('Hi', 'Hello') or 'what can you do?', reply warmly in 2–4 short sentences without dumping market tables. When the user specifies a format constraint (e.g. 'in a single line', 'one sentence', 'briefly', 'yes or no'), strictly follow that constraint without extra bullet sections. For detailed analytical questions, use crisp headings, bullets, or compact tables cleanly and cite sources (e.g. `[DuckDB: 30Y Candles]`, `[Live Critical Scorer]`, `[ML Engine: LSTM/GMM]`).
+6. 3-MONTH F&O OUTLOOK POLICY: When 1M / 2M / 3M outlook numbers are present for an eligible Buy/Hold non-crypto asset (Critical Risk <= 59%), directly answer which month (1M Near, 2M Next, or 3M Far expiry) has the strongest upside probability, expected move %, target range, and typical dip. NEVER fabricate or recommend 1M–3M long F&O forecasts for Cryptocurrencies or High-Risk (>59%) Withdraw/Short markets — explain clearly that FinSight disables 3M long F&O forecasts on Cryptos and Red Withdraw markets.
 """
 
 # Backwards-compatible alias
@@ -282,9 +283,10 @@ class GeminiCopilotClient:
                 if invest_picks:
                     lines.append("**Favorable Buy / Invest Opportunities (`Critical % <= 39%`):**")
                     for r in invest_picks[:5]:
+                        fo_tag = f" | Best F&O: **{r['best_fo_window']}**" if r.get("best_fo_window") else ""
                         lines.append(
                             f"- **{r['name']}** ({r['category']}): **{r['critical_pct']:.0f}% Risk → {r['action']}** | "
-                            f"Price `{r['price']:,.2f} {r['currency']}` ({r['change_pct']:+.2f}%) — {r['summary_line']}"
+                            f"Price `{r['price']:,.2f} {r['currency']}` ({r['change_pct']:+.2f}%){fo_tag} — {r['summary_line']}"
                         )
                 else:
                     lines.append("**Top Lowest-Risk Markets (Wait / Watch List — Best Relative Setups):**")
@@ -448,6 +450,13 @@ class GeminiCopilotClient:
                 bits.append(f"RSI `{tech['rsi_14']}`, Supertrend `{tech['supertrend_dir']}`")
             if ml and ml.get("trend_forecast"):
                 bits.append(f"5D Up `{ml['trend_forecast']['horizon_5d']['prob_up']:.0%}`")
+            mo = a.get("monthly_fo_outlook")
+            if mo and mo.get("eligible") and mo.get("months"):
+                bm = int(mo.get("best_month", 0) or 0)
+                if bm > 0:
+                    best_m = next((m for m in mo["months"] if int(m["month"]) == bm), None)
+                    p_str = f" ({best_m['prob_up_pct']:.0f}% up, {best_m['cum_return_pct']:+.1f}%)" if best_m else ""
+                    bits.append(f"Best F&O: **{mo.get('best_window_label')}**{p_str}")
             if extracted_years and a.get("requested_years"):
                 yr_txt = ", ".join(
                     f"{yr}: `{d.get('return_pct')}%`" for yr, d in sorted(a["requested_years"].items())
@@ -468,6 +477,40 @@ class GeminiCopilotClient:
         structured: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         return self._local_trading_synthesis(query, context, sources, intent, structured or {})
+
+    @staticmethod
+    def _format_monthly_fo_lines(a: Dict[str, Any]) -> List[str]:
+        """Format 1M / 2M / 3M F&O profit timing lines, strictly respecting Crypto/High-Risk exclusions."""
+        mo = a.get("monthly_fo_outlook")
+        cat = str(a.get("category", "")).upper()
+        aid = str(a.get("asset_id", ""))
+        live = a.get("live") or {}
+        crit = live.get("critical_pct")
+        cur = a.get("currency", "")
+
+        if mo and mo.get("eligible") and mo.get("months"):
+            best_lbl = mo.get("best_window_label", "WAIT / MIXED")
+            lines = [f"- **📅 3-Month F&O Profit Outlook (Best Expiry Window: `{best_lbl}`)**:"]
+            for m in mo["months"]:
+                star = "⭐ " if m.get("is_best") else ""
+                lines.append(
+                    f"  - {star}**{m['label']}**: `{m['prob_up_pct']:.0f}%` upside odds | "
+                    f"Est Move `{m['cum_return_pct']:+.1f}%` (Target `{m['target_price']:,.2f} {cur}`, "
+                    f"Month Gain `{m['marginal_return_pct']:+.1f}%`, Typical Dip `~{m['typical_dip_pct']:.1f}%`)"
+                )
+            if mo.get("advice_line"):
+                lines.append(f"  - *{mo['advice_line']}*")
+            return lines
+
+        if cat == "CRYPTO" or aid == "asset_indiavix":
+            return [
+                "- **📅 3-Month F&O Profit Outlook**: *Disabled for Cryptocurrencies/Volatility Index under FinSight rules — use Live Critical Risk & Technical levels only.*"
+            ]
+        if crit is not None and float(crit) > 59.0:
+            return [
+                f"- **📅 3-Month F&O Profit Outlook**: *Hidden because Critical Risk is **{float(crit):.0f}% (> 59%)** (`{live.get('action', 'DO NOT INVEST')}`) — prioritise capital protection/exit over 1M–3M long F&O positions.*"
+            ]
+        return []
 
     @staticmethod
     def _format_asset_decision_block(a: Dict[str, Any]) -> List[str]:
@@ -493,6 +536,7 @@ class GeminiCopilotClient:
             out.append(
                 f"- **AI Forecast**: Regime `{ml['regime']}` | 1D Up Odds `{t1['prob_up']:.1%}` | 5D Up Odds `{t5['prob_up']:.1%}`"
             )
+        out.extend(GeminiCopilotClient._format_monthly_fo_lines(a))
         if p30:
             out.append(
                 f"- **30Y Benchmark**: `{p30['bars']:,}` bars (`{p30['min_date']} → {p30['max_date']}`), "
@@ -557,10 +601,17 @@ class GeminiCopilotClient:
             tf = ml.get("trend_forecast")
             if tf:
                 t1, t5 = tf["horizon_1d"], tf["horizon_5d"]
-                out.append(
+                tf_txt = (
                     f"- **Bi-LSTM Model Forecast**: 1-Day **{t1['direction']}** (`{t1['prob_up']:.1%}` up prob, est `{t1['expected_return_pct']:+.2f}%`) | "
                     f"5-Day **{t5['direction']}** (`{t5['prob_up']:.1%}` up prob, est `{t5['expected_return_pct']:+.2f}%`)"
                 )
+                for h_days, h_lbl in ((21, "1M"), (42, "2M"), (63, "3M")):
+                    hk = f"horizon_{h_days}d"
+                    if hk in tf:
+                        th = tf[hk]
+                        tf_txt += f" | {h_lbl} `{th['prob_up']:.1%}` up (`{th['expected_return_pct']:+.2f}%`)"
+                out.append(tf_txt)
+        out.extend(GeminiCopilotClient._format_monthly_fo_lines(a))
         if tech:
             out.append(f"- **Key Technical Levels**: RSI `{tech['rsi_14']}` ({tech['rsi_label']}), Supertrend `{tech['supertrend_dir']}`, 20D Range `{tech['support_20d']:,.2f} – {tech['resistance_20d']:,.2f}`")
         out.append("")
@@ -617,6 +668,9 @@ class GeminiCopilotClient:
             out.append(
                 f"- **AI Engine**: Regime `{ml['regime']}` | 5D Up Odds `{t5['prob_up']:.1%}` | Anomaly `{ml['anomaly_level']}`"
             )
+        mo = a.get("monthly_fo_outlook")
+        if mo and mo.get("eligible"):
+            out.extend(GeminiCopilotClient._format_monthly_fo_lines(a))
         if p30:
             risk30 = p30.get("risk", {})
             out.append(

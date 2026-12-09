@@ -327,6 +327,122 @@ class TestTradingPage2Chatbot(unittest.TestCase):
         self.assertIsNotNone(res_scan.get("chart_bytes"))
         self.assertTrue(res_scan["chart_bytes"].startswith(b"\x89PNG"))
 
+    def test_09_three_month_fo_outlook_routing_gating_and_chart(self):
+        from services.copilot_service.rag.router import QueryRouter
+        from services.ml_engine.models.monthly_outlook import compute_three_month_outlook
+
+        r_fo = QueryRouter.route_query(
+            "If I invest in Gold today, will it give profit in 1 month, 2 months or 3 months? Show a chart"
+        )
+        self.assertIn("asset_gold", r_fo["detected_assets"])
+        self.assertTrue(r_fo["wants_monthly_outlook"])
+        self.assertTrue(r_fo["wants_chart"])
+
+        # Pure historical 3-month price chart should NOT trigger F&O timing flag
+        r_hist_3m = QueryRouter.route_query("Plot a 3 month historical price chart for Gold")
+        self.assertFalse(r_hist_3m["wants_monthly_outlook"])
+        self.assertEqual(r_hist_3m["chart_horizon"], "3M")
+
+        gold_df = self.storage.get_prices("asset_gold").tail(350)
+        gold_mo = compute_three_month_outlook(
+            asset_id="asset_gold",
+            category="COMMODITY",
+            critical_pct=28.0,
+            live_price=3690.0,
+            df=gold_df,
+            trend_forecast={
+                "horizon_21d": {"prob_up": 0.60, "expected_return_pct": 1.8},
+                "horizon_42d": {"prob_up": 0.69, "expected_return_pct": 4.2},
+                "horizon_63d": {"prob_up": 0.65, "expected_return_pct": 5.0},
+            },
+            analog_stats=None,
+            rsi_14=55.0,
+            above_200=True,
+        )
+        mock_live = [
+            {
+                "snap": {
+                    "asset_id": "asset_gold",
+                    "name": "Gold (XAU/USD)",
+                    "category": "COMMODITY",
+                    "currency": "USD",
+                    "current_price": 3690.0,
+                    "change_pct": 0.4,
+                    "merged_df": self.storage.get_prices("asset_gold").tail(200),
+                },
+                "ai": {
+                    "critical_pct": 28.0,
+                    "action": "INVEST",
+                    "summary_line": "Healthy uptrend.",
+                    "reasons": [],
+                    "monthly_fo_outlook": gold_mo,
+                },
+            },
+            {
+                "snap": {
+                    "asset_id": "asset_btc",
+                    "name": "Bitcoin (BTC)",
+                    "category": "CRYPTO",
+                    "currency": "USD",
+                    "current_price": 75000.0,
+                    "change_pct": 1.2,
+                    "merged_df": self.storage.get_prices("asset_btc").tail(200),
+                },
+                "ai": {
+                    "critical_pct": 26.0,
+                    "action": "INVEST",
+                    "summary_line": "Crypto momentum.",
+                    "reasons": [],
+                    "monthly_fo_outlook": None,
+                },
+            },
+            {
+                "snap": {
+                    "asset_id": "asset_sp500",
+                    "name": "S&P 500",
+                    "category": "INDEX",
+                    "currency": "USD",
+                    "current_price": 5600.0,
+                    "change_pct": -1.1,
+                    "merged_df": self.storage.get_prices("asset_sp500").tail(200),
+                },
+                "ai": {
+                    "critical_pct": 72.0,
+                    "action": "DO NOT INVEST",
+                    "summary_line": "Downtrend warning.",
+                    "reasons": [],
+                    "monthly_fo_outlook": None,
+                },
+            },
+        ]
+
+        # 1. Eligible Gold query produces 1M/2M/3M breakdown + 3M forecast chart PNG
+        res_gold = self.copilot.query(
+            "If I invest in Gold today, will it give profit in 1 month, 2 months or 3 months? Show a chart",
+            live_items=mock_live,
+        )
+        self.assertIsNotNone(res_gold.get("chart_bytes"))
+        self.assertTrue(res_gold["chart_bytes"].startswith(b"\x89PNG"))
+        self.assertIn("1M (Near Expiry)", res_gold["answer"])
+        self.assertIn("2M (Next Expiry)", res_gold["answer"])
+        self.assertIn("3M (Far Expiry)", res_gold["answer"])
+
+        # 2. Crypto query (even with low risk 26%) must NOT invent 3M F&O outlook
+        res_btc = self.copilot.query(
+            "Give me 1 month, 2 months, 3 months futures outlook for Bitcoin",
+            live_items=mock_live,
+        )
+        self.assertNotIn("1M (Near Expiry)", res_btc["answer"])
+        self.assertIn("Disabled for Cryptocurrencies", res_btc["answer"])
+
+        # 3. High-Risk (> 59%) S&P 500 must hide 3M long F&O outlook
+        res_spx = self.copilot.query(
+            "Which month will S&P 500 give profit in 1 month, 2 months or 3 months futures?",
+            live_items=mock_live,
+        )
+        self.assertNotIn("1M (Near Expiry)", res_spx["answer"])
+        self.assertIn("Critical Risk", res_spx["answer"])
+
 
 if __name__ == "__main__":
     unittest.main()

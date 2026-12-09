@@ -258,6 +258,80 @@ def _render_card_action_pills(ai: Dict[str, Any]) -> str:
     )
 
 
+def _fmt_price_compact(val: float) -> str:
+    """Format asset price cleanly for compact 1M/2M/3M horizon boxes."""
+    return f"{val:,.2f}" if abs(val) >= 10 else f"{val:,.3f}"
+
+
+def _render_monthly_fo_strip_html(outlook: Optional[Dict[str, Any]], currency: str = "") -> str:
+    """
+    Render the 1M / 2M / 3M F&O Profit Window strip strictly for eligible
+    Buy/Hold non-crypto markets. Returns empty string when hidden.
+    """
+    if not outlook or not outlook.get("eligible") or not outlook.get("months"):
+        return ""
+
+    best_m = int(outlook.get("best_month", 0) or 0)
+    best_label = outlook.get("best_window_label", "WAIT / MIXED")
+    cur = f" {currency}".strip()
+    cur_suffix = f" {cur}" if cur else ""
+
+    if best_m > 0:
+        hdr_bg, hdr_col, hdr_txt = "rgba(16, 185, 129, 0.14)", "#34D399", f"⭐ Best: {best_label}"
+    else:
+        hdr_bg, hdr_col, hdr_txt = "rgba(245, 158, 11, 0.12)", "#FBBF24", "⚖️ WAIT / MIXED"
+
+    short_names = {1: "1M Near", 2: "2M Next", 3: "3M Far"}
+    boxes = []
+    for m in outlook["months"]:
+        m_num = int(m["month"])
+        is_best = bool(m.get("is_best"))
+        prob = float(m["prob_up_pct"])
+        cum_ret = float(m["cum_return_pct"])
+        dip_pct = float(m["typical_dip_pct"])
+        target_str = _fmt_price_compact(float(m["target_price"]))
+
+        ret_col = "#34D399" if cum_ret > 0.35 else ("#F87171" if cum_ret < -0.35 else "#FBBF24")
+        if is_best:
+            box_bg = "rgba(16, 185, 129, 0.12)"
+            box_bd = "1px solid #10B981AA"
+            title_prefix = "⭐ "
+            title_col = "#34D399"
+        else:
+            box_bg = "rgba(15, 23, 42, 0.55)"
+            box_bd = "1px solid rgba(148, 163, 184, 0.22)"
+            title_prefix = ""
+            title_col = "#CBD5E1"
+
+        boxes.append(
+            f"<div style='flex:1; min-width:95px; background:{box_bg}; border:{box_bd}; "
+            f"border-radius:8px; padding:6px 8px;'>"
+            f"<div style='font-size:11px; font-weight:700; color:{title_col}; margin-bottom:2px;'>"
+            f"{title_prefix}{short_names.get(m_num, f'{m_num}M')}</div>"
+            f"<div style='font-size:12px; font-weight:700; color:{ret_col};'>"
+            f"{prob:.0f}% Up &bull; {cum_ret:+.1f}%</div>"
+            f"<div style='font-size:10.5px; color:#94A3B8; margin-top:2px;'>"
+            f"Tgt {target_str}{cur_suffix} &bull; Dip ~{dip_pct:.1f}%</div>"
+            f"</div>"
+        )
+
+    advice = outlook.get("advice_line", "")
+    return (
+        f"<div style='margin-top:8px; padding:8px 10px; border-radius:10px; "
+        f"background:rgba(15, 23, 42, 0.72); border:1px solid rgba(56, 189, 248, 0.25);'>"
+        f"<div style='display:flex; justify-content:space-between; align-items:center; "
+        f"gap:6px; margin-bottom:6px; flex-wrap:wrap;'>"
+        f"<span style='font-size:11.5px; font-weight:700; color:#E2E8F0;'>"
+        f"📅 3-Month F&amp;O Profit Window</span>"
+        f"<span style='font-size:11px; font-weight:700; color:{hdr_col}; background:{hdr_bg}; "
+        f"border:1px solid {hdr_col}55; border-radius:999px; padding:2px 8px;'>{hdr_txt}</span>"
+        f"</div>"
+        f"<div style='display:flex; gap:6px; flex-wrap:wrap;'>{''.join(boxes)}</div>"
+        f"<div style='font-size:11px; color:#CBD5E1; margin-top:6px; line-height:1.35;'>{advice}</div>"
+        f"</div>"
+    )
+
+
 def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
     """Render a clean Buy / Withdraw / Short daily execution summary + quick reference table."""
     invest_list = sorted(
@@ -296,10 +370,15 @@ def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
         col_buy, col_exit, col_short = st.columns(3, gap="medium")
         with col_buy:
             if invest_list:
-                tags = " • ".join(
-                    f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}% Risk`)"
-                    for x in invest_list[:5]
-                )
+                buy_tags = []
+                for x in invest_list[:5]:
+                    mo = x["ai"].get("monthly_fo_outlook")
+                    bm = int(mo.get("best_month", 0) or 0) if mo else 0
+                    m_suffix = f" &bull; Best: {bm}M" if bm > 0 else ""
+                    buy_tags.append(
+                        f"**{x['snap']['name']}** (`{x['ai']['critical_pct']:.0f}% Risk{m_suffix}`)"
+                    )
+                tags = " • ".join(buy_tags)
                 extra = f" *(+{len(invest_list) - 5} more)*" if len(invest_list) > 5 else ""
                 st.success(f"🟢 **Invest / Buy ({len(invest_list)} Markets):** {tags}{extra}")
             else:
@@ -361,6 +440,17 @@ def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
                 sup = tech.get("support_20d")
                 res = tech.get("resistance_20d")
                 st_lvl = tech.get("supertrend")
+                mo = ai.get("monthly_fo_outlook")
+                if mo and mo.get("months"):
+                    bm = int(mo.get("best_month", 0) or 0)
+                    if bm > 0:
+                        best_obj = next((m for m in mo["months"] if int(m["month"]) == bm), None)
+                        prob_txt = f" ({best_obj['prob_up_pct']:.0f}% Up)" if best_obj else ""
+                        fo_window_str = f"{mo.get('best_window_label', f'{bm}M')}{prob_txt}"
+                    else:
+                        fo_window_str = "WAIT / MIXED"
+                else:
+                    fo_window_str = "—"
                 table_rows.append(
                     {
                         "Market": snap["name"],
@@ -369,6 +459,7 @@ def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
                         "Today": f"{snap['change_pct']:+.2f}%",
                         "Crit %": f"{ai['critical_pct']:.0f}%",
                         "Buy / Withdraw Action": ai.get("withdraw_call", ai["action"]),
+                        "Best F&O Window": fo_window_str,
                         "Short Signal": sa.get("label", "NO SHORT SIGNAL"),
                         "20D Support (Stop)": f"{sup:,.2f}" if sup is not None else "N/A",
                         "Supertrend": f"{st_lvl:,.2f}" if st_lvl is not None else "N/A",
@@ -556,6 +647,14 @@ def render_market_trends_page():
                         unsafe_allow_html=True,
                     )
 
+                    # 1M / 2M / 3M F&O Profit Window Strip (ONLY eligible Buy/Hold non-crypto markets)
+                    fo_strip_html = _render_monthly_fo_strip_html(
+                        ai.get("monthly_fo_outlook"),
+                        currency=snap.get("currency", ""),
+                    )
+                    if fo_strip_html:
+                        st.markdown(fo_strip_html, unsafe_allow_html=True)
+
                     # Concise 1-2 line explanation
                     st.markdown(
                         f"<p style='font-size:12.5px; color:#CBD5E1; margin:8px 0 4px 0;'>"
@@ -574,6 +673,25 @@ def render_market_trends_page():
                         c_a.metric("Supertrend Level", f"{st_lvl:,.2f}" if st_lvl else "N/A")
                         c_b.metric("20D Support", f"{tech['support_20d']:,.2f}" if "support_20d" in tech else "N/A")
                         c_c.metric("20D Resistance", f"{tech['resistance_20d']:,.2f}" if "resistance_20d" in tech else "N/A")
+
+                        # 3-Month F&O Month-by-Month Breakdown (eligible Buy/Hold non-crypto markets only)
+                        mo_detail = ai.get("monthly_fo_outlook")
+                        if mo_detail and mo_detail.get("months"):
+                            st.markdown("**📅 3-Month F&O Outlook (1M Near • 2M Next • 3M Far):**")
+                            fo_rows = []
+                            for m in mo_detail["months"]:
+                                fo_rows.append(
+                                    {
+                                        "Expiry Window": m["label"],
+                                        "Upside Odds": f"{m['prob_up_pct']:.0f}%",
+                                        "Expected Move": f"{m['cum_return_pct']:+.1f}%",
+                                        "Month Gain": f"{m['marginal_return_pct']:+.1f}%",
+                                        "25%-75% Range": f"{_fmt_price_compact(m['range_low_price'])} – {_fmt_price_compact(m['range_high_price'])}",
+                                        "Typical Dip": f"{m['typical_dip_pct']:.1f}%",
+                                        "Peak Pick": "⭐ BEST" if m.get("is_best") else "",
+                                    }
+                                )
+                            st.dataframe(pd.DataFrame(fo_rows), hide_index=True, width="stretch")
 
                         # Sub-scores table
                         labels = {
@@ -603,11 +721,21 @@ def render_market_trends_page():
                                 st.markdown(f"- {r}")
 
                         if meta.get("oos_accuracy_1d") is not None:
+                            oos_parts = [
+                                f"1D `{meta['oos_accuracy_1d']}%`",
+                                f"5D `{meta.get('oos_accuracy_5d', 'N/A')}%`",
+                            ]
+                            if meta.get("oos_accuracy_21d") is not None:
+                                oos_parts.append(f"1M `{meta['oos_accuracy_21d']}%`")
+                            if meta.get("oos_accuracy_42d") is not None:
+                                oos_parts.append(f"2M `{meta['oos_accuracy_42d']}%`")
+                            if meta.get("oos_accuracy_63d") is not None:
+                                oos_parts.append(f"3M `{meta['oos_accuracy_63d']}%`")
                             st.caption(
                                 f"Trained on {meta.get('trained_rows', 0):,} historical bars "
                                 f"(until {meta.get('trained_until', 'N/A')}) • Backtest Accuracy: "
-                                f"1D `{meta['oos_accuracy_1d']}%`, 5D `{meta.get('oos_accuracy_5d', 'N/A')}%` • "
-                                f"60D VaR(95%): `{vol.get('var_95_pct', 0):.2f}%` • RSI(14): `{tech.get('rsi_14', 'N/A')}`"
+                                + ", ".join(oos_parts)
+                                + f" • 60D VaR(95%): `{vol.get('var_95_pct', 0):.2f}%` • RSI(14): `{tech.get('rsi_14', 'N/A')}`"
                             )
 
     st.markdown("---")

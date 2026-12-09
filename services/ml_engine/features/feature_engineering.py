@@ -18,7 +18,7 @@ class FeatureEngineeringPipeline:
     """
 
     def __init__(self, forward_horizons: Optional[List[int]] = None):
-        self.horizons = forward_horizons or [1, 5, 21]
+        self.horizons = forward_horizons or [1, 5, 21, 42, 63]
         self.scaler = RobustScaler()
         self.feature_columns: List[str] = []
         self.is_fitted = False
@@ -32,16 +32,17 @@ class FeatureEngineeringPipeline:
         tech_df = TechnicalIndicatorEngine.compute_all(df)
         feats = pd.DataFrame(index=tech_df.index)
 
-        # 1. Price Momentum & Lagged Returns
+        # 1. Price Momentum & Lagged Returns (short + medium quarterly context)
         close = tech_df["close"]
-        for lag in [1, 2, 3, 5, 10, 21]:
+        for lag in [1, 2, 3, 5, 10, 21, 63]:
             feats[f"ret_lag_{lag}"] = close.pct_change(lag) * 100.0
 
-        # 2. Moving Average Ratios (Stationary trend distance)
+        # 2. Moving Average Ratios & 200-SMA Multi-Month Slope (Stationary trend distance)
         feats[f"ratio_close_sma20"] = (close / (tech_df["sma_20"] + 1e-12)) - 1.0
         feats[f"ratio_close_sma50"] = (close / (tech_df["sma_50"] + 1e-12)) - 1.0
         feats[f"ratio_close_sma200"] = (close / (tech_df["sma_200"] + 1e-12)) - 1.0
         feats[f"ratio_ema12_ema26"] = (tech_df["ema_12"] / (tech_df["ema_26"] + 1e-12)) - 1.0
+        feats["sma200_slope_21d"] = (tech_df["sma_200"] / (tech_df["sma_200"].shift(21) + 1e-12)) - 1.0
 
         # 3. Oscillators & Volatility (Already stationary)
         feats["rsi_14_norm"] = (tech_df["rsi_14"] - 50.0) / 50.0  # Normalized to [-1, 1]
@@ -64,11 +65,20 @@ class FeatureEngineeringPipeline:
             feats["vol_ratio_ma20"] = 0.0
             feats["cmf_20"] = 0.0
 
-        # 5. Volatility Shock Features
+        # 5. Volatility Shock & Seasonality Features
         daily_ret = tech_df["close"].pct_change() * 100.0
         roll_vol_21 = daily_ret.rolling(21).std()
         roll_vol_63 = daily_ret.rolling(63).std()
         feats["vol_ratio_short_long"] = (roll_vol_21 / (roll_vol_63 + 1e-12)) - 1.0
+
+        if "trade_date" in df.columns:
+            dt_idx = pd.to_datetime(df["trade_date"], errors="coerce")
+            month_num = dt_idx.dt.month.fillna(6).astype(float)
+            feats["month_sin"] = np.sin(2.0 * np.pi * month_num / 12.0).values
+            feats["month_cos"] = np.cos(2.0 * np.pi * month_num / 12.0).values
+        else:
+            feats["month_sin"] = 0.0
+            feats["month_cos"] = 0.0
 
         return feats
 

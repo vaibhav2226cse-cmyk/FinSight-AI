@@ -28,6 +28,7 @@ from services.copilot_service.rag.chart_generator import (
     generate_comparison_chart_png,
     generate_risk_scanner_chart_png,
     generate_single_asset_chart_png,
+    generate_three_month_forecast_chart_png,
 )
 from services.copilot_service.rag.finance_kb import match_kb_topics
 
@@ -230,6 +231,7 @@ class ContextBuilder:
                 aid = snap.get("asset_id")
                 if aid:
                     live_by_id[aid] = item
+                    mo_live = ai.get("monthly_fo_outlook")
                     live_rankings.append({
                         "asset_id": aid,
                         "name": snap.get("name", aid),
@@ -240,6 +242,7 @@ class ContextBuilder:
                         "critical_pct": ai.get("critical_pct"),
                         "action": ai.get("action"),
                         "summary_line": ai.get("summary_line"),
+                        "best_fo_window": mo_live.get("best_window_label") if mo_live else None,
                     })
             live_rankings.sort(key=lambda r: r.get("critical_pct") if r.get("critical_pct") is not None else 50.0)
 
@@ -268,9 +271,10 @@ class ContextBuilder:
             rank_lines = ["### 📡 Live Market Scanner & Critical Risk Meter (0% Opportunity -> 100% Risk)"]
             rank_lines.append("**Top Lowest-Risk / Best AI Opportunity Markets Now:**")
             for r in top_best:
+                fo_note = f" | Best F&O Window: **{r['best_fo_window']}**" if r.get("best_fo_window") else ""
                 rank_lines.append(
                     f"- **{r['name']}** ({r['category']}): Price {r['price']:,.2f} {r['currency']} "
-                    f"({r['change_pct']:+.2f}%) | Critical Risk **{r['critical_pct']:.0f}%** -> **{r['action']}** | {r['summary_line']}"
+                    f"({r['change_pct']:+.2f}%) | Critical Risk **{r['critical_pct']:.0f}%** -> **{r['action']}**{fo_note} | {r['summary_line']}"
                 )
             rank_lines.append("**Highest Risk Markets Right Now:**")
             for r in top_risky:
@@ -311,6 +315,7 @@ class ContextBuilder:
                 "technicals": None,
                 "risk_recent": None,
                 "ml": None,
+                "monthly_fo_outlook": ai_live.get("monthly_fo_outlook") if ai_live else None,
                 "requested_years": {},
             }
 
@@ -435,8 +440,40 @@ class ContextBuilder:
                                     f" | LSTM Forecast: 1D {t1['direction']} ({t1['prob_up']:.1%} up, {t1['expected_return_pct']:+.2f}%), "
                                     f"5D {t5['direction']} ({t5['prob_up']:.1%} up, {t5['expected_return_pct']:+.2f}%)"
                                 )
+                                for h_days, h_lbl in ((21, "1M"), (42, "2M"), (63, "3M")):
+                                    hk = f"horizon_{h_days}d"
+                                    if hk in trend:
+                                        th = trend[hk]
+                                        ml_line += f", {h_lbl} {th['prob_up']:.1%} up ({th['expected_return_pct']:+.2f}%)"
                             sec_lines.append(ml_line)
                             sources_cited.append(f"MLEngine: LSTM & GMM ({name})")
+
+                            # Resolve 3-Month F&O Profit Window (Page 1 live_item authoritative when supplied)
+                            mo = (
+                                ai_live.get("monthly_fo_outlook")
+                                if ai_live is not None
+                                else intel.get("monthly_fo_outlook")
+                            )
+                            asset_struct["monthly_fo_outlook"] = mo
+                            if mo and mo.get("eligible") and mo.get("months"):
+                                mo_bits = [
+                                    f"{'★ ' if m.get('is_best') else ''}{m['label']}: {m['prob_up_pct']:.0f}% up, "
+                                    f"{m['cum_return_pct']:+.1f}% (Tgt {m['target_price']:,.2f}, Dip ~{m['typical_dip_pct']:.1f}%)"
+                                    for m in mo["months"]
+                                ]
+                                sec_lines.append(
+                                    f"- **3-Month F&O Profit Outlook (Best: {mo.get('best_window_label')})**: "
+                                    + " | ".join(mo_bits)
+                                    + f" — {mo.get('advice_line', '')}"
+                                )
+                            elif asset_struct["category"] == "CRYPTO" or asset_id == "asset_indiavix":
+                                sec_lines.append(
+                                    "- **3-Month F&O Profit Outlook**: Intentionally disabled for Cryptocurrencies/Volatility Index per FinSight strategy rules."
+                                )
+                            elif ai_live and float(ai_live.get("critical_pct", 0) or 0) > 59.0:
+                                sec_lines.append(
+                                    f"- **3-Month F&O Profit Outlook**: Hidden because Critical Risk is {ai_live['critical_pct']:.0f}% (> 59% Withdraw/Red zone)."
+                                )
                     except Exception:
                         pass
 
@@ -702,6 +739,20 @@ class ContextBuilder:
                 aid = a["asset_id"]
                 df_full = self._get_full_history_for_chart(aid, live_by_id.get(aid))
                 if not df_full.empty:
+                    mo = a.get("monthly_fo_outlook")
+                    wants_monthly = bool(routed_query.get("wants_monthly_outlook"))
+                    if (
+                        wants_monthly
+                        or (intent == "PREDICTION_SCENARIO" and not extracted_years and chart_horizon is None)
+                    ) and mo and mo.get("eligible"):
+                        return generate_three_month_forecast_chart_png(
+                            asset_name=a["name"],
+                            asset_id=aid,
+                            currency=a.get("currency", "USD"),
+                            df=df_full,
+                            outlook=mo,
+                            live_info=a.get("live"),
+                        )
                     return generate_single_asset_chart_png(
                         asset_id=aid,
                         asset_name=a["name"],

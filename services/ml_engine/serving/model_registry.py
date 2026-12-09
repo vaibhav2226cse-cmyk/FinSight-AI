@@ -16,10 +16,14 @@ import numpy as np
 
 from services.data_ingestion.storage.db import StorageEngine
 from services.ml_engine.features.feature_engineering import FeatureEngineeringPipeline
-from services.ml_engine.models.trend_predictor import TrendPredictor
+from services.ml_engine.models.trend_predictor import DEFAULT_HORIZONS, TrendPredictor
 from services.ml_engine.models.event_impact_predictor import EventImpactPredictor
 from services.ml_engine.models.regime_classifier import MarketRegimeClassifier
 from services.ml_engine.models.anomaly_detector import MarketAnomalyDetector
+from services.ml_engine.models.monthly_outlook import (
+    build_monthly_analog_stats,
+    compute_three_month_outlook,
+)
 
 logger = logging.getLogger("finsight.ml_registry")
 
@@ -90,6 +94,7 @@ class ModelRegistryService:
                 "input_dim": len(self.feature_pipelines[asset_id].feature_columns)
                 if asset_id in self.feature_pipelines else bundle_meta.get("input_dim"),
                 "seq_len": pred.seq_len,
+                "horizons": list(pred.horizons),
                 "saved_at": datetime.now().isoformat(),
             })
             self.asset_metadata[asset_id] = bundle_meta
@@ -127,7 +132,8 @@ class ModelRegistryService:
                 pipeline = joblib.load(pipe_path)
                 input_dim = int(meta["input_dim"])
                 seq_len = int(meta.get("seq_len", 21))
-                predictor = TrendPredictor(input_dim=input_dim, seq_len=seq_len)
+                horizons = tuple(int(h) for h in meta.get("horizons", (1, 5)))
+                predictor = TrendPredictor(input_dim=input_dim, seq_len=seq_len, horizons=horizons)
                 predictor.load(lstm_path)
                 self.feature_pipelines[asset_id] = pipeline
                 self.trend_predictors[asset_id] = predictor
@@ -170,43 +176,49 @@ class ModelRegistryService:
         anom_det.fit(clean_df)
         self.anomaly_detectors[asset_id] = anom_det
 
-        # 3. Trend Predictor (LSTM)
-        pipeline = FeatureEngineeringPipeline()
+        # 3. Pre-compute empirical multi-month analog stats (1M / 2M / 3M)
+        meta["monthly_analog_stats"] = build_monthly_analog_stats(clean_df)
+
+        # 4. Trend Predictor (Multi-Horizon LSTM: 1d, 5d, 21d, 42d, 63d; degrades cleanly on short series)
+        active_horizons = list(DEFAULT_HORIZONS)
+        pipeline = FeatureEngineeringPipeline(forward_horizons=active_horizons)
         clean_X, clean_y = pipeline.prepare_dataset(clean_df)
-        if len(clean_X) >= 200:
+        if len(clean_X) < 100:
+            active_horizons = [1, 5]
+            pipeline = FeatureEngineeringPipeline(forward_horizons=active_horizons)
+            clean_X, clean_y = pipeline.prepare_dataset(clean_df)
+
+        if len(clean_X) >= 60:
             if evaluate_oos and len(clean_X) >= 400:
                 X_tr, X_te, y_tr, y_te = pipeline.train_test_split_chronological(clean_X, clean_y, train_ratio=0.8)
-                eval_pipe = FeatureEngineeringPipeline()
+                eval_pipe = FeatureEngineeringPipeline(forward_horizons=active_horizons)
                 eval_pipe.feature_columns = list(clean_X.columns)
                 X_tr_s = eval_pipe.fit_transform(X_tr)
                 X_te_s = eval_pipe.transform(X_te)
-                eval_pred = TrendPredictor(input_dim=X_tr_s.shape[1], seq_len=21)
+                eval_pred = TrendPredictor(input_dim=X_tr_s.shape[1], seq_len=21, horizons=active_horizons)
                 eval_pred.train_model(X_tr_s, y_tr, epochs=min(epochs, 5), batch_size=batch_size)
-                seq_X_te, seq_y_te = eval_pred._create_sequences(
-                    X_te_s,
-                    {
-                        "dir_1d": y_te["target_dir_1d"].values,
-                        "ret_1d": y_te["target_ret_1d"].values,
-                        "dir_5d": y_te["target_dir_5d"].values,
-                        "ret_5d": y_te["target_ret_5d"].values,
-                    },
-                )
+                eval_dict = {}
+                for h in active_horizons:
+                    if f"target_dir_{h}d" in y_te.columns:
+                        eval_dict[f"dir_{h}d"] = y_te[f"target_dir_{h}d"].values
+                seq_X_te, seq_y_te = eval_pred._create_sequences(X_te_s, eval_dict)
                 import torch
                 eval_pred.model.eval()
                 with torch.no_grad():
                     bx = torch.tensor(seq_X_te, dtype=torch.float32).to(eval_pred.device)
                     out = eval_pred.model(bx)
-                    p1 = (torch.sigmoid(out["dir_1d_logit"]).cpu().numpy() >= 0.5).astype(int)
-                    p5 = (torch.sigmoid(out["dir_5d_logit"]).cpu().numpy() >= 0.5).astype(int)
-                meta["oos_accuracy_1d"] = round(float(np.mean(p1 == seq_y_te["dir_1d"])) * 100.0, 2)
-                meta["oos_accuracy_5d"] = round(float(np.mean(p5 == seq_y_te["dir_5d"])) * 100.0, 2)
+                    for h in active_horizons:
+                        if f"dir_{h}d" in seq_y_te and f"dir_{h}d_logit" in out:
+                            preds = (torch.sigmoid(out[f"dir_{h}d_logit"]).cpu().numpy() >= 0.5).astype(int)
+                            meta[f"oos_accuracy_{h}d"] = round(float(np.mean(preds == seq_y_te[f"dir_{h}d"])) * 100.0, 2)
 
             scaled_X = pipeline.fit_transform(clean_X)
-            trend_pred = TrendPredictor(input_dim=scaled_X.shape[1], seq_len=21)
+            trend_pred = TrendPredictor(input_dim=scaled_X.shape[1], seq_len=21, horizons=active_horizons)
             trend_pred.train_model(scaled_X, clean_y, epochs=epochs, batch_size=batch_size)
             self.trend_predictors[asset_id] = trend_pred
             self.feature_pipelines[asset_id] = pipeline
             meta["input_dim"] = int(scaled_X.shape[1])
+            meta["horizons"] = list(active_horizons)
 
         if save_to_disk:
             self.save_asset_bundle(asset_id, meta=meta)
@@ -327,15 +339,20 @@ class ModelRegistryService:
         # 3. Trend Forecast
         trend_data = None
         if asset_id not in self.trend_predictors:
-            pipeline = FeatureEngineeringPipeline()
+            fb_horizons = list(DEFAULT_HORIZONS)
+            pipeline = FeatureEngineeringPipeline(forward_horizons=fb_horizons)
             clean_X, clean_y = pipeline.prepare_dataset(df)
-            if len(clean_X) >= 100:
+            if len(clean_X) < 100:
+                fb_horizons = [1, 5]
+                pipeline = FeatureEngineeringPipeline(forward_horizons=fb_horizons)
+                clean_X, clean_y = pipeline.prepare_dataset(df)
+            if len(clean_X) >= 60:
                 scaled_X = pipeline.fit_transform(clean_X)
-                trend_pred = TrendPredictor(input_dim=scaled_X.shape[1], seq_len=21)
+                trend_pred = TrendPredictor(input_dim=scaled_X.shape[1], seq_len=21, horizons=fb_horizons)
                 trend_pred.train_model(scaled_X, clean_y, epochs=5, batch_size=256)
                 self.trend_predictors[asset_id] = trend_pred
                 self.feature_pipelines[asset_id] = pipeline
-                self.save_asset_bundle(asset_id, meta={"trained_rows": len(df), "epochs": 5})
+                self.save_asset_bundle(asset_id, meta={"trained_rows": len(df), "epochs": 5, "horizons": fb_horizons})
                 trend_data = self._infer_trend(asset_id, df)
         else:
             trend_data = self._infer_trend(asset_id, df)
@@ -358,12 +375,24 @@ class ModelRegistryService:
             except Exception:
                 stress_severe = None
 
+        asset_meta_saved = self.asset_metadata.get(asset_id, {})
+        monthly_outlook = compute_three_month_outlook(
+            asset_id=asset_id,
+            category=category,
+            live_price=float(df["close"].iloc[-1]),
+            df=df,
+            trend_forecast=trend_data,
+            analog_stats=asset_meta_saved.get("monthly_analog_stats"),
+            regime=regime_data.get("current_regime", "SIDEWAYS_CONSOLIDATION"),
+        )
+
         return {
             "asset_id": asset_id,
             "asset_name": asset_meta.get("name") if asset_meta else asset_id,
-            "model_metadata": self.asset_metadata.get(asset_id, {}),
+            "model_metadata": asset_meta_saved,
             "regime_analysis": regime_data,
             "anomaly_monitoring": anomaly_data,
             "trend_forecast": trend_data,
+            "monthly_fo_outlook": monthly_outlook,
             "stress_test_projection": stress_severe,
         }

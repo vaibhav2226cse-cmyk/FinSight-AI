@@ -454,6 +454,56 @@ class TestTradingPage1(unittest.TestCase):
         norm_daily = _normalize_yf_df(n225_daily)
         self.assertEqual(norm_daily["trade_date"].iloc[0].strftime("%Y-%m-%d"), "2026-12-01")
 
+    def test_15_monthly_fo_outlook_gating_and_html_strip(self):
+        from apps.internal_command_center.page_market_trends import _render_monthly_fo_strip_html
+        from services.ml_engine.models.monthly_outlook import compute_three_month_outlook
+
+        sample_trend = {
+            "horizon_21d": {"prob_up": 0.61, "expected_return_pct": 2.4},
+            "horizon_42d": {"prob_up": 0.68, "expected_return_pct": 5.1},
+            "horizon_63d": {"prob_up": 0.64, "expected_return_pct": 6.0},
+        }
+        mo_buy = compute_three_month_outlook(
+            asset_id="asset_nifty50",
+            category="INDEX",
+            critical_pct=28.0,
+            live_price=25000.0,
+            trend_forecast=sample_trend,
+            analog_stats=None,
+            rsi_14=54.0,
+            above_200=True,
+        )
+        self.assertIsNotNone(mo_buy)
+        html_buy = _render_monthly_fo_strip_html(mo_buy, currency="INR")
+        self.assertIn("3-Month F&amp;O Profit Window", html_buy)
+        self.assertIn("1M Near", html_buy)
+        self.assertIn("2M Next", html_buy)
+        self.assertIn("3M Far", html_buy)
+
+        # Hidden on Crypto even with low Critical Risk
+        mo_crypto = compute_three_month_outlook(
+            asset_id="asset_btc",
+            category="CRYPTO",
+            critical_pct=22.0,
+            live_price=75000.0,
+            trend_forecast=sample_trend,
+            analog_stats=None,
+        )
+        self.assertIsNone(mo_crypto)
+        self.assertEqual(_render_monthly_fo_strip_html(mo_crypto, currency="USD"), "")
+
+        # Hidden on High-Risk (> 59%) Red Withdraw Markets
+        mo_red = compute_three_month_outlook(
+            asset_id="asset_nifty50",
+            category="INDEX",
+            critical_pct=72.0,
+            live_price=25000.0,
+            trend_forecast=sample_trend,
+            analog_stats=None,
+        )
+        self.assertIsNone(mo_red)
+        self.assertEqual(_render_monthly_fo_strip_html(mo_red, currency="INR"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -127,6 +127,81 @@ class TestMLEngine(unittest.TestCase):
         self.assertIn("sharpe_ratio", summary)
         self.assertIn("win_rate_pct", summary)
 
+    def test_multi_horizon_five_heads_and_monthly_analog_outlook(self):
+        """Test 5-horizon LSTM [1,5,21,42,63] and strict Buy/Hold non-crypto F&O gating."""
+        from services.ml_engine.models.monthly_outlook import (
+            build_monthly_analog_stats,
+            compute_three_month_outlook,
+            is_fo_outlook_eligible,
+        )
+
+        pipeline = FeatureEngineeringPipeline()
+        self.assertEqual(pipeline.horizons, [1, 5, 21, 42, 63])
+        clean_X, clean_y = pipeline.prepare_dataset(self.sp500_df.tail(500))
+        for feat in ("ret_lag_63", "sma200_slope_21d", "month_sin", "month_cos"):
+            self.assertIn(feat, clean_X.columns)
+        for h in (1, 5, 21, 42, 63):
+            self.assertIn(f"target_dir_{h}d", clean_y.columns)
+            self.assertIn(f"target_ret_{h}d", clean_y.columns)
+
+        scaled_X = pipeline.fit_transform(clean_X)
+        predictor = TrendPredictor(input_dim=scaled_X.shape[1], seq_len=15)
+        predictor.train_model(scaled_X, clean_y, epochs=2, batch_size=32)
+        pred = predictor.predict_latest(scaled_X)
+        for h in (1, 5, 21, 42, 63):
+            self.assertIn(f"horizon_{h}d", pred)
+            self.assertTrue(0.0 <= pred[f"horizon_{h}d"]["prob_up"] <= 1.0)
+
+        analog_stats = build_monthly_analog_stats(self.sp500_df.tail(900))
+        self.assertIn("horizons", analog_stats)
+        self.assertIn("21", analog_stats["horizons"])
+        self.assertIn("63", analog_stats["horizons"])
+
+        # Eligible Buy/Hold stock index
+        self.assertTrue(is_fo_outlook_eligible("asset_sp500", "INDEX", 32.0))
+        self.assertTrue(is_fo_outlook_eligible("asset_gold", "COMMODITY", 55.0))
+        # Ineligible: Crypto, India VIX, or Critical > 59%
+        self.assertFalse(is_fo_outlook_eligible("asset_btc", "CRYPTO", 25.0))
+        self.assertFalse(is_fo_outlook_eligible("asset_eth", "CRYPTO", 45.0))
+        self.assertFalse(is_fo_outlook_eligible("asset_indiavix", "INDEX", 30.0))
+        self.assertFalse(is_fo_outlook_eligible("asset_sp500", "INDEX", 65.0))
+
+        outlook = compute_three_month_outlook(
+            asset_id="asset_sp500",
+            category="INDEX",
+            critical_pct=32.0,
+            live_price=5800.0,
+            trend_forecast=pred,
+            analog_stats=analog_stats,
+            rsi_14=52.0,
+            above_200=True,
+        )
+        self.assertIsNotNone(outlook)
+        self.assertTrue(outlook["eligible"])
+        self.assertEqual(len(outlook["months"]), 3)
+        self.assertIn(outlook["best_month"], (0, 1, 2, 3))
+
+        self.assertIsNone(
+            compute_three_month_outlook(
+                asset_id="asset_btc",
+                category="CRYPTO",
+                critical_pct=25.0,
+                live_price=80000.0,
+                trend_forecast=pred,
+                analog_stats=analog_stats,
+            )
+        )
+        self.assertIsNone(
+            compute_three_month_outlook(
+                asset_id="asset_sp500",
+                category="INDEX",
+                critical_pct=68.0,
+                live_price=5800.0,
+                trend_forecast=pred,
+                analog_stats=analog_stats,
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
