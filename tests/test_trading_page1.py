@@ -455,8 +455,13 @@ class TestTradingPage1(unittest.TestCase):
         self.assertEqual(norm_daily["trade_date"].iloc[0].strftime("%Y-%m-%d"), "2026-12-01")
 
     def test_15_monthly_fo_outlook_gating_and_html_strip(self):
+        from typing import get_type_hints
         from apps.internal_command_center.page_market_trends import _render_monthly_fo_strip_html
         from services.ml_engine.models.monthly_outlook import compute_three_month_outlook
+
+        # Ensure type hints resolve eagerly (guards Python 3.12 Streamlit Cloud compatibility)
+        hints = get_type_hints(_render_monthly_fo_strip_html)
+        self.assertIn("outlook", hints)
 
         sample_trend = {
             "horizon_21d": {"prob_up": 0.61, "expected_return_pct": 2.4},
