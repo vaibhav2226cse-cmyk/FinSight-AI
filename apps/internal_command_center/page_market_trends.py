@@ -21,6 +21,7 @@ from apps.internal_command_center.market_data import (
     IST_TZ,
     fetch_all_live_markets,
 )
+from apps.internal_command_center.pdf_report import build_market_signals_pdf
 from services.ml_engine.serving.model_registry import ModelRegistryService
 
 logger = logging.getLogger("finsight.command_center.page_market_trends")
@@ -55,6 +56,13 @@ def get_cached_market_intelligence() -> Dict[str, Any]:
         "errors": errors,
         "fetched_at": datetime.now(IST_TZ).strftime("%H:%M IST"),
     }
+
+
+@st.cache_data(ttl=120, show_spinner=False)
+def _get_cached_signals_pdf(cache_key: str, _all_items: List[Dict[str, Any]], fetched_at: str) -> bytes:
+    """Build and cache the 1-click all-markets AI Signal & Key Levels PDF report."""
+    _ = cache_key
+    return build_market_signals_pdf(_all_items, fetched_at=fetched_at)
 
 
 def _slice_chart_df(snapshot: Dict[str, Any], timeframe: str) -> pd.DataFrame:
@@ -332,8 +340,8 @@ def _render_monthly_fo_strip_html(outlook: Optional[Dict[str, Any]], currency: s
     )
 
 
-def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
-    """Render a clean Buy / Withdraw / Short daily execution summary + quick reference table."""
+def _render_action_radar_panel(all_items: List[Dict[str, Any]], fetched_at: str = "") -> None:
+    """Render a clean Buy / Withdraw / Short daily execution summary, 1-click PDF download & table."""
     invest_list = sorted(
         [x for x in all_items if x["ai"]["critical_pct"] <= 39.0],
         key=lambda x: x["ai"]["critical_pct"],
@@ -359,13 +367,30 @@ def _render_action_radar_panel(all_items: List[Dict[str, Any]]) -> None:
     )
 
     with st.container(border=True):
-        st.markdown(
-            "**🎯 Today's Action Radar (Buy • Withdraw • Short)**  \n"
-            "<span style='font-size:12.5px; color:#94A3B8;'>"
-            "Quick summary of which markets to buy, trim/withdraw, or short right now — verify Entry, Support &amp; Stop-Loss on each card before ordering in Zerodha, Angel One, or any broker."
-            "</span>",
-            unsafe_allow_html=True,
-        )
+        rad_l, rad_r = st.columns([2.4, 1.0])
+        with rad_l:
+            st.markdown(
+                "**🎯 Today's Action Radar (Buy • Withdraw • Short)**  \n"
+                "<span style='font-size:12.5px; color:#94A3B8;'>"
+                "Quick summary of which markets to buy, trim/withdraw, or short right now — verify Entry, Support &amp; Stop-Loss on each card before ordering in Zerodha, Angel One, or any broker."
+                "</span>",
+                unsafe_allow_html=True,
+            )
+        with rad_r:
+            pdf_sig = f"{fetched_at}|{len(all_items)}|" + "|".join(
+                f"{x['snap'].get('asset_id')}:{x['ai'].get('critical_pct')}" for x in all_items
+            )
+            pdf_bytes = _get_cached_signals_pdf(pdf_sig, all_items, fetched_at)
+            dl_stamp = datetime.now(IST_TZ).strftime("%Y-%m-%d_%H%M_IST")
+            st.download_button(
+                label="📄 Download All Signals & Levels (PDF)",
+                data=pdf_bytes,
+                file_name=f"FinSight_AI_Signals_Key_Levels_{dl_stamp}.pdf",
+                mime="application/pdf",
+                width="stretch",
+                type="secondary",
+                key="download_all_signals_pdf_btn",
+            )
 
         col_buy, col_exit, col_short = st.columns(3, gap="medium")
         with col_buy:
@@ -581,7 +606,7 @@ def render_market_trends_page():
     k3.metric("Buy / Withdraw / Short", f"{invest_count} Invest • {withdraw_count} Exit", f"{hold_count} Trim/Hold • {short_active_cnt} Active Short")
     k4.metric("Live Feed Status", f"{scored_items[0]['snap']['feed_source']}", f"Synced {fetched_at} • Tick {latest_time[11:]} IST")
 
-    _render_action_radar_panel(all_items)
+    _render_action_radar_panel(all_items, fetched_at=fetched_at)
     st.markdown("---")
 
     # 2-Column Market Cards Grid

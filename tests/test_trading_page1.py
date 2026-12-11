@@ -37,7 +37,7 @@ from services.ml_engine.serving.model_registry import (
 class TestTradingPage1(unittest.TestCase):
     def test_01_dashboard_files_compile(self):
         base = os.path.abspath(os.path.join(os.path.dirname(__file__), "../apps/internal_command_center"))
-        for fname in ["dashboard.py", "page_market_trends.py", "market_data.py", "critical_scorer.py", "portfolio_allocator.py"]:
+        for fname in ["dashboard.py", "page_market_trends.py", "market_data.py", "critical_scorer.py", "portfolio_allocator.py", "pdf_report.py"]:
             py_compile.compile(os.path.join(base, fname), doraise=True)
 
     def test_02_catalog_covers_indexes_commodities_crypto(self):
@@ -508,6 +508,124 @@ class TestTradingPage1(unittest.TestCase):
         )
         self.assertIsNone(mo_red)
         self.assertEqual(_render_monthly_fo_strip_html(mo_red, currency="INR"), "")
+
+    def test_16_one_click_pdf_export_covers_all_categories_and_levels(self):
+        import pymupdf
+        from apps.internal_command_center.pdf_report import build_market_signals_pdf
+        from services.ml_engine.models.monthly_outlook import compute_three_month_outlook
+
+        sample_trend = {
+            "horizon_21d": {"prob_up": 0.60, "expected_return_pct": 1.8},
+            "horizon_42d": {"prob_up": 0.66, "expected_return_pct": 3.4},
+            "horizon_63d": {"prob_up": 0.69, "expected_return_pct": 4.9},
+        }
+        nifty_mo = compute_three_month_outlook(
+            asset_id="asset_nifty50",
+            category="INDEX",
+            critical_pct=34.0,
+            live_price=25100.0,
+            trend_forecast=sample_trend,
+            analog_stats=None,
+            rsi_14=51.0,
+            above_200=True,
+        )
+        items = [
+            {
+                "snap": {
+                    "asset_id": "asset_nifty50",
+                    "name": "Nifty 50 Index",
+                    "category": "INDEX",
+                    "exchange": "NSE",
+                    "currency": "INR",
+                    "current_price": 25100.0,
+                    "change_pct": 0.85,
+                    "last_bar_time": "2026-12-11 15:30",
+                },
+                "ai": {
+                    "critical_pct": 34.0,
+                    "action": "INVEST",
+                    "withdraw_call": "HOLD / CORE INVEST",
+                    "short_alpha": {"status": "NO_SHORT", "label": "NO SHORT SIGNAL", "reason": "Maintain long bias."},
+                    "sub_scores": {"technical": 28.6, "ai_trend": 42.0, "macro": 35.0, "regime": 30.0},
+                    "weights": {"technical": 0.34, "ai_trend": 0.20, "macro": 0.20, "regime": 0.26},
+                    "technical_metrics": {"supertrend": 24600.0, "support_20d": 24200.0, "resistance_20d": 25450.0, "rsi_14": 54.2},
+                    "volatility_metrics": {"var_95_pct": 1.45},
+                    "monthly_fo_outlook": nifty_mo,
+                    "reasons": ["🟢 Healthy uptrend above 200-SMA.", "⭐ Positive 3M momentum setup."],
+                    "model_metadata": {"trained_rows": 4708, "trained_until": "2026-11-26", "oos_accuracy_1d": 51.45, "oos_accuracy_5d": 52.95, "oos_accuracy_63d": 60.23},
+                },
+            },
+            {
+                "snap": {
+                    "asset_id": "asset_gold",
+                    "name": "Gold (XAU/USD)",
+                    "category": "COMMODITY",
+                    "exchange": "COMEX",
+                    "currency": "USD",
+                    "current_price": 3690.0,
+                    "change_pct": 0.42,
+                    "last_bar_time": "2026-12-11 17:20",
+                },
+                "ai": {
+                    "critical_pct": 66.0,
+                    "action": "DO NOT INVEST",
+                    "withdraw_call": "WITHDRAW 70%",
+                    "short_alpha": {"status": "SHORT_WATCH", "label": "SHORT WATCH", "reason": "Watch breakdown."},
+                    "sub_scores": {"technical": 70.0, "volatility": 58.0},
+                    "weights": {"technical": 0.70, "volatility": 0.30},
+                    "technical_metrics": {"supertrend": 3740.0, "support_20d": 3590.0, "resistance_20d": 3790.0, "rsi_14": 44.0},
+                    "volatility_metrics": {"var_95_pct": 1.90},
+                    "monthly_fo_outlook": None,
+                    "reasons": ["🚨 Elevated volatility warning."],
+                    "model_metadata": {},
+                },
+            },
+            {
+                "snap": {
+                    "asset_id": "asset_btc",
+                    "name": "Bitcoin (BTC)",
+                    "category": "CRYPTO",
+                    "exchange": "CRYPTO",
+                    "currency": "USD",
+                    "current_price": 92000.0,
+                    "change_pct": -1.20,
+                    "last_bar_time": "2026-12-11 17:25",
+                },
+                "ai": {
+                    "critical_pct": 30.0,
+                    "action": "INVEST",
+                    "withdraw_call": "HOLD",
+                    "short_alpha": {"status": "NO_SHORT", "label": "NO SHORT SIGNAL", "reason": "Uptrend active."},
+                    "sub_scores": {"technical": 30.0},
+                    "weights": {"technical": 1.0},
+                    "technical_metrics": {"supertrend": 88500.0, "support_20d": 86000.0, "resistance_20d": 95000.0, "rsi_14": 58.0},
+                    "volatility_metrics": {"var_95_pct": 3.50},
+                    "monthly_fo_outlook": None,
+                    "reasons": ["Strong spot trend."],
+                    "model_metadata": {},
+                },
+            },
+        ]
+
+        pdf_bytes = build_market_signals_pdf(items, fetched_at="17:25 IST")
+        self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+        self.assertGreaterEqual(len(doc), 2)
+        text = "\n".join(page.get_text() for page in doc)
+        for expected in (
+            "Nifty 50 Index",
+            "Gold (XAU/USD)",
+            "Bitcoin (BTC)",
+            "STOCK INDEXES",
+            "COMMODITIES",
+            "CRYPTOCURRENCIES",
+            "24,600.00",
+            "1M (Near Expiry)",
+            "3M (Far Expiry)",
+            "Historical AI Model (LSTM)",
+            "WITHDRAW 70%",
+        ):
+            self.assertIn(expected, text)
 
 
 if __name__ == "__main__":
