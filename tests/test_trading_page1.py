@@ -615,6 +615,7 @@ class TestTradingPage1(unittest.TestCase):
         self.assertNotIn("20D Sup", p1_text)
         self.assertNotIn("Supertrend", p1_text)
         self.assertNotIn("20D Res", p1_text)
+        self.assertNotIn("Best F&O", p1_text)
         text = "\n".join(page.get_text() for page in doc)
         for expected in (
             "Nifty 50 Index",

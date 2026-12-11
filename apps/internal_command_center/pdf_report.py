@@ -140,18 +140,6 @@ def _risk_colors(critical_pct: float) -> tuple[colors.Color, colors.Color]:
     return colors.HexColor("#BE123C"), colors.HexColor("#FFF1F2")
 
 
-def _fo_window_summary(ai: Dict[str, Any]) -> str:
-    mo = ai.get("monthly_fo_outlook")
-    if not mo or not mo.get("months"):
-        return "-"
-    bm = int(mo.get("best_month", 0) or 0)
-    if bm <= 0:
-        return "WAIT / MIXED"
-    best_obj = next((m for m in mo["months"] if int(m.get("month", 0)) == bm), None)
-    prob = f" ({best_obj['prob_up_pct']:.0f}% Up)" if best_obj else ""
-    return f"{mo.get('best_window_label', f'{bm}M')}{prob}"
-
-
 def _draw_chrome(canvas, doc, fetched_label: str) -> None:
     """Render minimal top header accent bar and clean page footer."""
     canvas.saveState()
@@ -463,7 +451,6 @@ def build_market_signals_pdf(
             Paragraph("Today", styles["tbl_hdr_r"]),
             Paragraph("Crit%", styles["tbl_hdr_r"]),
             Paragraph("Action / Call", styles["tbl_hdr"]),
-            Paragraph("Best F&amp;O", styles["tbl_hdr"]),
         ]
     ]
     for x in ordered:
@@ -480,19 +467,17 @@ def build_market_signals_pdf(
             Paragraph(f"{float(snap.get('change_pct', 0) or 0):+.2f}%", styles["tbl_cell_r"]),
             Paragraph(f"{float(ai.get('critical_pct', 50) or 50):.0f}%", styles["tbl_cell_r"]),
             Paragraph(_clean_text(ai.get("action", "")), styles["tbl_cell"]),
-            Paragraph(_clean_text(_fo_window_summary(ai)), styles["tbl_cell"]),
         ])
 
     sum_tbl = Table(
         sum_rows,
         colWidths=[
-            usable_w * 0.21,
+            usable_w * 0.26,
+            usable_w * 0.11,
+            usable_w * 0.20,
+            usable_w * 0.11,
             usable_w * 0.09,
-            usable_w * 0.16,
-            usable_w * 0.09,
-            usable_w * 0.07,
-            usable_w * 0.17,
-            usable_w * 0.21,
+            usable_w * 0.23,
         ],
         repeatRows=1,
     )
