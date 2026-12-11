@@ -464,15 +464,11 @@ def build_market_signals_pdf(
             Paragraph("Crit%", styles["tbl_hdr_r"]),
             Paragraph("Action / Call", styles["tbl_hdr"]),
             Paragraph("Best F&amp;O", styles["tbl_hdr"]),
-            Paragraph("20D Sup", styles["tbl_hdr_r"]),
-            Paragraph("Supertrend", styles["tbl_hdr_r"]),
-            Paragraph("20D Res", styles["tbl_hdr_r"]),
         ]
     ]
     for x in ordered:
         snap = x.get("snap", {})
         ai = x.get("ai", {})
-        tech = ai.get("technical_metrics") or {}
         cat_short = {"INDEX": "INDEX", "COMMODITY": "CMDTY", "CRYPTO": "CRYPTO"}.get(
             str(snap.get("category", "")).upper(),
             str(snap.get("category", ""))[:6],
@@ -485,24 +481,18 @@ def build_market_signals_pdf(
             Paragraph(f"{float(ai.get('critical_pct', 50) or 50):.0f}%", styles["tbl_cell_r"]),
             Paragraph(_clean_text(ai.get("action", "")), styles["tbl_cell"]),
             Paragraph(_clean_text(_fo_window_summary(ai)), styles["tbl_cell"]),
-            Paragraph(_fmt_price(tech.get("support_20d")), styles["tbl_cell_r"]),
-            Paragraph(_fmt_price(tech.get("supertrend")), styles["tbl_cell_r"]),
-            Paragraph(_fmt_price(tech.get("resistance_20d")), styles["tbl_cell_r"]),
         ])
 
     sum_tbl = Table(
         sum_rows,
         colWidths=[
-            usable_w * 0.145,
-            usable_w * 0.068,
-            usable_w * 0.125,
-            usable_w * 0.075,
-            usable_w * 0.055,
-            usable_w * 0.115,
-            usable_w * 0.122,
-            usable_w * 0.095,
-            usable_w * 0.105,
-            usable_w * 0.095,
+            usable_w * 0.21,
+            usable_w * 0.09,
+            usable_w * 0.16,
+            usable_w * 0.09,
+            usable_w * 0.07,
+            usable_w * 0.17,
+            usable_w * 0.21,
         ],
         repeatRows=1,
     )
@@ -512,10 +502,10 @@ def build_market_signals_pdf(
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
             ("GRID", (0, 0), (-1, -1), 0.35, border),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 2.5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
         ])
     )
     story.append(sum_tbl)

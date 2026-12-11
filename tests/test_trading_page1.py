@@ -611,6 +611,10 @@ class TestTradingPage1(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         self.assertGreaterEqual(len(doc), 2)
+        p1_text = doc[0].get_text()
+        self.assertNotIn("20D Sup", p1_text)
+        self.assertNotIn("Supertrend", p1_text)
+        self.assertNotIn("20D Res", p1_text)
         text = "\n".join(page.get_text() for page in doc)
         for expected in (
             "Nifty 50 Index",
