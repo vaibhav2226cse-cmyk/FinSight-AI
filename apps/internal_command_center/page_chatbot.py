@@ -142,8 +142,8 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
     if not copilot.llm_client.is_gemini_online:
         st.caption(
             f"🟡 **Local 30Y Quant Engine Active:** Answers are synthesized deterministically from your {total_bars:,} DB candle bars, "
-            "ML predictions, live Page 1 Critical % scores, and curated Trading KB. "
-            "Paste `GEMINI_API_KEY` into `.env` and restart the dashboard to unlock full Gemini conversational depth."
+            "intraday sessions, ML predictions, and live Page 1 Critical % scores. "
+            "Paste `GEMINI_API_KEY` into `.env` (or Streamlit Secrets) and restart to unlock full conversational Gemini AI, Web Search, and AI image generation."
         )
 
     # Control Row + Focus Asset Selector
@@ -196,8 +196,8 @@ def render_chatbot_page(live_items: Optional[List[Dict[str, Any]]] = None) -> No
                     f"Welcome! I am **FinSight AI Trading & Market Assistant**, trained on **{total_bars:,} daily candle bars "
                     f"({min_d} to {max_d})** across **{assets_cnt} global markets** (Stock Indexes, Commodities, Crypto), "
                     f"**{crises_cnt} historical market crashes**, live Critical Risk scores, and trading/risk strategy principles.\n\n"
-                    "Ask me anything about **which markets look best to buy/avoid right now**, **comparisons & charts (e.g. 'chart comparing Sensex and Nifty')**, "
-                    "**30-year historical returns & drawdowns**, **RSI / MACD / Supertrend performance**, or **trading concepts & position sizing**."
+                    f"Ask me anything in plain language — **Today vs Yesterday intraday comparisons**, **custom charts & AI visuals**, "
+                    f"**which markets look best to buy/avoid right now**, **30-year historical returns & drawdowns**, **live news & macro drivers**, or **trading concepts**."
                 ),
             }
         ]

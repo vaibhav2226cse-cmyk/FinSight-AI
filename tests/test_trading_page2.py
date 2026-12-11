@@ -40,6 +40,7 @@ class TestTradingPage2Chatbot(unittest.TestCase):
             "services/copilot_service/copilot_engine.py",
             "services/copilot_service/llm/gemini_client.py",
             "services/copilot_service/rag/candle_knowledge.py",
+            "services/copilot_service/rag/chart_generator.py",
             "services/copilot_service/rag/context_builder.py",
             "services/copilot_service/rag/finance_kb.py",
             "services/copilot_service/rag/router.py",
@@ -442,6 +443,132 @@ class TestTradingPage2Chatbot(unittest.TestCase):
         )
         self.assertNotIn("1M (Near Expiry)", res_spx["answer"])
         self.assertIn("Critical Risk", res_spx["answer"])
+
+    def test_10_intraday_today_vs_yesterday_custom_chart_and_ai_image_generation(self):
+        import io
+        import pandas as pd
+        from PIL import Image
+        from services.copilot_service.llm.gemini_client import GeminiCopilotClient
+
+        # 1. Exact Today vs Yesterday routing & intraday overlay PNG
+        r_intra = QueryRouter.route_query("give me chart comparison of nifty 50 between today and yesterday")
+        self.assertEqual(r_intra["detected_assets"], ["asset_nifty50"])
+        self.assertEqual(r_intra["chart_horizon"], "INTRADAY_COMPARE")
+        self.assertTrue(r_intra["wants_chart"])
+        self.assertFalse(r_intra["wants_image_gen"])
+        self.assertEqual(r_intra["intent"], "MARKET_STATUS")
+
+        # 2-day 5m intraday dataframe simulating Dec 10 (Yesterday) vs Dec 11 (Today)
+        ts_y = pd.date_range("2026-12-10 09:15", "2026-12-10 15:30", freq="60min")
+        ts_t = pd.date_range("2026-12-11 09:15", "2026-12-11 15:30", freq="60min")
+        px_y = [25891.15, 25880.0, 25855.0, 25840.0, 25790.0, 25740.0, 25719.45]
+        px_t = [25590.35, 25720.0, 25680.0, 25685.0, 25860.0, 25895.0, 25942.00]
+        intraday_df = pd.DataFrame({
+            "trade_date": list(ts_y) + list(ts_t),
+            "open": [25891.15] * len(ts_y) + [25590.35] * len(ts_t),
+            "high": [26008.25] * len(ts_y) + [25953.90] * len(ts_t),
+            "low": [25704.40] * len(ts_y) + [25549.90] * len(ts_t),
+            "close": px_y + px_t,
+            "volume": [1000.0] * (len(ts_y) + len(ts_t)),
+        })
+        mock_live_intra = [
+            {
+                "snap": {
+                    "asset_id": "asset_nifty50",
+                    "name": "Nifty 50 Index",
+                    "category": "INDEX",
+                    "currency": "INR",
+                    "current_price": 25942.00,
+                    "change_pct": 0.87,
+                    "feed_source": "Yahoo Finance",
+                    "merged_df": self.storage.get_prices("asset_nifty50").tail(300),
+                    "intraday_5d_df": intraday_df,
+                },
+                "ai": {
+                    "critical_pct": 42.0,
+                    "action": "WAIT / HOLD",
+                    "summary_line": "Intraday recovery off lows.",
+                    "reasons": ["Recovered above yesterday close"],
+                },
+            }
+        ]
+        ctx_intra = self.copilot.context_builder.assemble_context(r_intra, live_items=mock_live_intra)
+        self.assertIn("25,942.00", ctx_intra["context_text"])
+        self.assertIn("25,719.45", ctx_intra["context_text"])
+        chart_pl = ctx_intra["structured_data"].get("chart_payload") or {}
+        self.assertTrue(chart_pl.get("bytes", b"").startswith(b"\x89PNG"))
+        self.assertIn("Intraday Session Comparison", chart_pl.get("title", ""))
+
+        res_offline_intra = GeminiCopilotClient(api_key="your_gemini_api_key_here").generate_response(
+            r_intra["raw_query"], ctx_intra
+        )
+        self.assertIn("25,891.15", res_offline_intra["answer"])
+        self.assertIn("25,590.35", res_offline_intra["answer"])
+        self.assertTrue((res_offline_intra.get("chart_bytes") or b"").startswith(b"\x89PNG"))
+
+        # 2. Custom declarative chart_spec JSON rendering + Google Search graceful retry + multi-turn history
+        class _FakeCustomChartModels:
+            def __init__(self):
+                self.calls = []
+
+            def generate_content(self, model, contents, config=None):
+                self.calls.append({"model": model, "contents": contents, "has_tools": bool(getattr(config, "tools", None))})
+                if getattr(config, "tools", None):
+                    raise RuntimeError("400 INVALID_ARGUMENT: google_search tool unsupported on mock")
+                return type("Resp", (), {
+                    "text": (
+                        "Here is a custom grouped comparison across your verified 30Y DB metrics.\n\n"
+                        "```chart_spec\n"
+                        '{"chart_type": "grouped_bar", "title": "1Y vs CAGR Returns", "subtitle": "Verified DB", '
+                        '"y_label": "Return %", "x": ["Nifty 50", "Gold"], '
+                        '"series": [{"name": "1Y %", "values": [12.4, 24.1]}, {"name": "CAGR %", "values": [11.2, 10.3]}]}\n'
+                        "```"
+                    )
+                })()
+
+        custom_client = GeminiCopilotClient(api_key="dummy-key", model_name="gemini-3-flash-preview")
+        custom_client.client = type("FakeC", (), {"models": _FakeCustomChartModels()})()
+
+        r_custom = QueryRouter.route_query("Plot a custom grouped bar comparison of Nifty 50 and Gold")
+        ctx_no_prechart = self.copilot.context_builder.assemble_context(
+            {**r_custom, "wants_chart": False}, live_items=mock_live_intra
+        )
+        res_custom = custom_client.generate_response(
+            "Plot a grouped bar comparison",
+            ctx_no_prechart,
+            chat_history=[{"role": "user", "content": "Compare Nifty and Gold"}, {"role": "assistant", "content": "Sure!"}],
+        )
+        self.assertEqual(res_custom["mode"], "GEMINI_ONLINE")
+        self.assertNotIn("chart_spec", res_custom["answer"])
+        self.assertTrue((res_custom.get("chart_bytes") or b"").startswith(b"\x89PNG"))
+        # Verify tools failed gracefully and retried without tools + preserved multi-turn list contents
+        calls = custom_client.client.models.calls
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(calls[0]["has_tools"])
+        self.assertFalse(calls[1]["has_tools"])
+        self.assertIsInstance(calls[1]["contents"], list)
+
+        # 3. Native AI image generation route (general visual prompt -> inline PNG bytes)
+        png_buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (11, 92, 240)).save(png_buf, format="PNG")
+        sample_png = png_buf.getvalue()
+
+        class _FakeImageModels:
+            def generate_content(self, model, contents, config=None):
+                if "image" in model:
+                    part = type("P", (), {"inline_data": type("ID", (), {"data": sample_png})()})()
+                    cand = type("C", (), {"content": type("Ct", (), {"parts": [part]})()})()
+                    return type("R", (), {"candidates": [cand], "text": ""})()
+                return type("R", (), {"text": "Here is your generated golden bull visual."})()
+
+        img_client = GeminiCopilotClient(api_key="dummy-key")
+        img_client.client = type("FakeImgC", (), {"models": _FakeImageModels()})()
+        r_img = QueryRouter.route_query("Generate an image of a golden bull and bear on a stock exchange")
+        self.assertTrue(r_img["wants_image_gen"])
+        ctx_img = self.copilot.context_builder.assemble_context(r_img, live_items=[])
+        res_img = img_client.generate_response(r_img["raw_query"], ctx_img)
+        self.assertEqual(res_img["mode"], "GEMINI_ONLINE")
+        self.assertEqual(res_img.get("chart_bytes"), sample_png)
 
 
 if __name__ == "__main__":

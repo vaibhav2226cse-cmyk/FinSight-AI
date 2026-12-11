@@ -20,7 +20,8 @@ class QueryRouter:
         "MARKET_STATUS": [
             "what is happening", "why is", "market today", "current status",
             "market summary", "falling", "rising", "rally", "selloff", "crash",
-            "live price", "today price", "how is ",
+            "live price", "today price", "how is ", "today vs yesterday",
+            "today and yesterday", "yesterday vs today", "intraday", "yesterday",
         ],
         "INVESTMENT_DECISION": [
             "should i invest", "i should invest", "should we invest", "invest or not",
@@ -214,7 +215,8 @@ class QueryRouter:
         wants_chart = bool(
             re.search(
                 r"\b(chart|charts|graph|graphs|plot|plots|image|images|diagram|"
-                r"visual|visualize|visualise|draw|picture|png|candlestick|trendline)\b",
+                r"visual|visualize|visualise|draw|picture|png|candlestick|trendline|"
+                r"bar\s+chart|scatter|heatmap|histogram)\b",
                 q_lower,
             )
         )
@@ -230,7 +232,16 @@ class QueryRouter:
             or (re.search(r"\b1\s+month\b", q_lower) and re.search(r"\b(?:2|3)\s+months?\b", q_lower))
         )
         chart_horizon = None
-        if re.search(r"\b(30\s*y|30[- ]year|20\s*y|20[- ]year|all[- ]time|full history|max history|multi[- ]decade)\b", q_lower):
+        if re.search(
+            r"\b(today\s+(?:vs\.?|versus|and|or|compared?\s+to|with)\s+yesterday|"
+            r"yesterday\s+(?:vs\.?|versus|and|or|compared?\s+to|with)\s+today|"
+            r"between\s+today\s+and\s+yesterday|between\s+yesterday\s+and\s+today|"
+            r"day[- ]?over[- ]?day|session\s+comparison|today'?s?\s+(?:intraday|session)|"
+            r"intraday\s+(?:comparison|chart|session)|intraday|hourly)\b",
+            q_lower,
+        ):
+            chart_horizon = "INTRADAY_COMPARE"
+        elif re.search(r"\b(30\s*y|30[- ]year|20\s*y|20[- ]year|all[- ]time|full history|max history|multi[- ]decade)\b", q_lower):
             chart_horizon = "ALL"
         elif re.search(r"\b(10\s*y|10[- ]year|decade)\b", q_lower):
             chart_horizon = "10Y"
@@ -246,6 +257,8 @@ class QueryRouter:
             chart_horizon = "3M"
         elif re.search(r"\b(1\s*m|1[- ]month)\b", q_lower):
             chart_horizon = "1M"
+        elif re.search(r"\b(5\s*d|5[- ]day|1\s*w|1[- ]week|this\s+week|weekly)\b", q_lower):
+            chart_horizon = "5D"
 
         # 1. Extract Asset Entities (longest aliases first, plus safe typo recovery)
         detected_assets: List[str] = []
@@ -281,6 +294,18 @@ class QueryRouter:
         matched_events: List[str] = [
             eid for eid, kws in cls.EVENT_ALIASES.items() if any(kw in q_lower for kw in kws)
         ]
+
+        has_financial_chart_noun = bool(
+            re.search(r"\b(chart|charts|graph|graphs|plot|plots|candlestick|trendline|bar\s+chart|scatter|heatmap)\b", q_lower)
+        )
+        wants_image_gen = bool(
+            re.search(
+                r"\b(generate|create|make|draw|render)\s+(?:an?\s+|me\s+an?\s+)?(?:ai\s+)?(?:image|images|picture|pictures|illustration|artwork|poster|logo|infographic|diagram)\b"
+                r"|\bcan\s+you\s+(?:generate|create|make|draw)\s+images?\b",
+                q_lower,
+            )
+            and not (has_financial_chart_noun and (detected_assets or "all" in q_lower))
+        )
 
         # 3. Domain / Off-topic guardrail check
         if is_clearly_off_topic(query, detected_assets, extracted_years):
@@ -328,7 +353,7 @@ class QueryRouter:
                 not q_clean
                 or q_clean in cls._GREETING_EXACT
                 or (len(q_tokens) <= 4 and all(t in cls._GREETING_TOKENS for t in q_tokens))
-                or (wants_chart and any(p in q_lower for p in ("can you", "generate image", "generate chart", "make image", "create image")))
+                or (wants_chart and any(p in q_lower for p in ("can you", "what can you")))
             )
         ):
             return {
@@ -340,6 +365,7 @@ class QueryRouter:
                 "asks_all_markets": False,
                 "concise_requested": concise_requested,
                 "wants_chart": wants_chart,
+                "wants_image_gen": wants_image_gen,
                 "wants_monthly_outlook": False,
                 "chart_horizon": chart_horizon,
                 "recommended_sources": ["candle_knowledge_30y"],
@@ -394,6 +420,7 @@ class QueryRouter:
             "asks_all_markets": asks_all_markets,
             "concise_requested": concise_requested,
             "wants_chart": wants_chart,
+            "wants_image_gen": wants_image_gen,
             "wants_monthly_outlook": wants_monthly_outlook,
             "chart_horizon": chart_horizon,
             "recommended_sources": source_map.get(detected_intent, ["candle_knowledge_30y"]),

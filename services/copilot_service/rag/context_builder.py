@@ -26,6 +26,7 @@ from services.copilot_service.rag.candle_knowledge import (
 )
 from services.copilot_service.rag.chart_generator import (
     generate_comparison_chart_png,
+    generate_intraday_session_comparison_png,
     generate_risk_scanner_chart_png,
     generate_single_asset_chart_png,
     generate_three_month_forecast_chart_png,
@@ -315,6 +316,7 @@ class ContextBuilder:
                 "technicals": None,
                 "risk_recent": None,
                 "ml": None,
+                "sessions": None,
                 "monthly_fo_outlook": ai_live.get("monthly_fo_outlook") if ai_live else None,
                 "requested_years": {},
             }
@@ -340,6 +342,32 @@ class ContextBuilder:
                     f"- **Live Critical Percentage**: **{ai_live['critical_pct']:.0f}%** -> **{ai_live['action']}** "
                     f"({ai_live['summary_line']})"
                 )
+
+            # Exact Today vs Yesterday & Recent 5D Session OHLCV Summary
+            intraday_df = snap.get("intraday_5d_df", pd.DataFrame()) if snap else pd.DataFrame()
+            sess_info = self._build_session_snapshot(
+                df,
+                intraday_df,
+                live_price=float(snap["current_price"]) if snap and snap.get("current_price") is not None else None,
+            )
+            if sess_info:
+                asset_struct["sessions"] = sess_info
+                td = sess_info["today"]
+                yd = sess_info.get("yesterday")
+                if yd:
+                    sec_lines.append(
+                        f"- **Exact Today vs Yesterday Session OHLCV**: "
+                        f"Today ({td['date']}): Open={td['open']:,.2f}, High={td['high']:,.2f}, "
+                        f"Low={td['low']:,.2f}, Close/Live={td['close']:,.2f} | "
+                        f"Yesterday ({yd['date']}): Open={yd['open']:,.2f}, High={yd['high']:,.2f}, "
+                        f"Low={yd['low']:,.2f}, Close={yd['close']:,.2f} | "
+                        f"Shift={sess_info['shift_pts']:+,.2f} ({sess_info['shift_pct']:+.2f}%)"
+                    )
+                    if sess_info.get("intraday_checkpoints"):
+                        sec_lines.append(
+                            "- **Intraday Time Checkpoints**: " + sess_info["intraday_checkpoints"]
+                        )
+                    sources_cited.append(f"Live Intraday & Session OHLC ({name})")
 
             # Recent Technicals & Risk + ML Models
             if not df.empty and len(df) >= 30:
@@ -699,6 +727,88 @@ class ContextBuilder:
         comb = pd.concat(frames, ignore_index=True)
         return comb.sort_values("trade_date").drop_duplicates(subset=["trade_date"], keep="last").reset_index(drop=True)
 
+    @staticmethod
+    def _build_session_snapshot(
+        daily_df: pd.DataFrame,
+        intraday_df: pd.DataFrame,
+        live_price: Optional[float] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Extract exact Today vs Yesterday Open/High/Low/Close & intraday checkpoints."""
+        today_bar: Optional[Dict[str, Any]] = None
+        yest_bar: Optional[Dict[str, Any]] = None
+        checkpoints_txt = ""
+
+        if intraday_df is not None and not intraday_df.empty and "trade_date" in intraday_df.columns:
+            idf = intraday_df.copy()
+            idf["trade_date"] = pd.to_datetime(idf["trade_date"])
+            idf = idf[idf["close"] > 0].sort_values("trade_date")
+            if not idf.empty:
+                idf["_d"] = idf["trade_date"].dt.date
+                ds = sorted(idf["_d"].unique())
+                if len(ds) >= 2:
+                    yd_df = idf[idf["_d"] == ds[-2]]
+                    td_df = idf[idf["_d"] == ds[-1]]
+                    if not td_df.empty and not yd_df.empty:
+                        def _agg(sub: pd.DataFrame, override_c: Optional[float] = None) -> Dict[str, Any]:
+                            c = float(override_c if override_c is not None else sub["close"].iloc[-1])
+                            o = float(sub["open"].iloc[0]) if "open" in sub.columns and pd.notnull(sub["open"].iloc[0]) else float(sub["close"].iloc[0])
+                            h = float(sub["high"].max()) if "high" in sub.columns and sub["high"].notna().any() else float(sub["close"].max())
+                            l = float(sub["low"].min()) if "low" in sub.columns and sub["low"].notna().any() else float(sub["close"].min())
+                            return {"date": str(sub["_d"].iloc[-1]), "open": o, "high": h, "low": l, "close": c}
+
+                        today_bar = _agg(td_df, live_price)
+                        yest_bar = _agg(yd_df, None)
+
+                        step_t = max(1, len(td_df) // 5)
+                        step_y = max(1, len(yd_df) // 5)
+                        t_pts = ", ".join(
+                            f"{r['trade_date'].strftime('%H:%M')}={float(r['close']):,.2f}"
+                            for _, r in td_df.iloc[::step_t].iterrows()
+                        )
+                        y_pts = ", ".join(
+                            f"{r['trade_date'].strftime('%H:%M')}={float(r['close']):,.2f}"
+                            for _, r in yd_df.iloc[::step_y].iterrows()
+                        )
+                        checkpoints_txt = f"Today [{t_pts}] vs Yesterday [{y_pts}]"
+
+        if today_bar is None and daily_df is not None and not daily_df.empty:
+            ddf = daily_df.copy()
+            ddf["trade_date"] = pd.to_datetime(ddf["trade_date"])
+            ddf = ddf[ddf["close"] > 0].sort_values("trade_date").drop_duplicates("trade_date", keep="last").reset_index(drop=True)
+            if len(ddf) >= 1:
+                tr = ddf.iloc[-1]
+                tc = float(live_price if live_price is not None else tr["close"])
+                today_bar = {
+                    "date": str(tr["trade_date"])[:10],
+                    "open": float(tr["open"]) if pd.notnull(tr.get("open")) else tc,
+                    "high": float(tr["high"]) if pd.notnull(tr.get("high")) else tc,
+                    "low": float(tr["low"]) if pd.notnull(tr.get("low")) else tc,
+                    "close": tc,
+                }
+            if len(ddf) >= 2:
+                yr = ddf.iloc[-2]
+                yc = float(yr["close"])
+                yest_bar = {
+                    "date": str(yr["trade_date"])[:10],
+                    "open": float(yr["open"]) if pd.notnull(yr.get("open")) else yc,
+                    "high": float(yr["high"]) if pd.notnull(yr.get("high")) else yc,
+                    "low": float(yr["low"]) if pd.notnull(yr.get("low")) else yc,
+                    "close": yc,
+                }
+
+        if not today_bar:
+            return None
+
+        shift_pts = (today_bar["close"] - yest_bar["close"]) if yest_bar else 0.0
+        shift_pct = ((today_bar["close"] / yest_bar["close"] - 1.0) * 100.0) if (yest_bar and yest_bar["close"] > 0) else 0.0
+        return {
+            "today": today_bar,
+            "yesterday": yest_bar,
+            "shift_pts": round(float(shift_pts), 2),
+            "shift_pct": round(float(shift_pct), 2),
+            "intraday_checkpoints": checkpoints_txt,
+        }
+
     def _maybe_build_chart(
         self,
         routed_query: Dict[str, Any],
@@ -714,6 +824,11 @@ class ContextBuilder:
         detected_assets = routed_query.get("detected_assets", [])
         is_compare = intent == "HISTORICAL_COMPARE" and len(detected_assets) >= 2
         if not wants_chart and not is_compare:
+            return None
+
+        # When user explicitly asked for general AI image generation (without financial chart focus),
+        # let Gemini generate the image online first; GeminiClient falls back to a quantitative chart if offline.
+        if routed_query.get("wants_image_gen") and chart_horizon != "INTRADAY_COMPARE":
             return None
 
         try:
@@ -737,7 +852,20 @@ class ContextBuilder:
             if structured_assets:
                 a = structured_assets[0]
                 aid = a["asset_id"]
-                df_full = self._get_full_history_for_chart(aid, live_by_id.get(aid))
+                live_item = live_by_id.get(aid)
+                df_full = self._get_full_history_for_chart(aid, live_item)
+                intraday_df = (live_item.get("snap") or {}).get("intraday_5d_df", pd.DataFrame()) if live_item else pd.DataFrame()
+
+                if chart_horizon == "INTRADAY_COMPARE":
+                    return generate_intraday_session_comparison_png(
+                        asset_id=aid,
+                        asset_name=a["name"],
+                        currency=a.get("currency", "USD"),
+                        intraday_df=intraday_df,
+                        daily_df=df_full,
+                        live_info=a.get("live"),
+                    )
+
                 if not df_full.empty:
                     mo = a.get("monthly_fo_outlook")
                     wants_monthly = bool(routed_query.get("wants_monthly_outlook"))

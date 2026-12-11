@@ -59,6 +59,8 @@ def _slice_df_for_horizon(
             return sub.reset_index(drop=True), lbl
 
     days_map = {
+        "5D": 7,
+        "1W": 7,
         "1M": 31,
         "3M": 92,
         "6M": 183,
@@ -70,7 +72,8 @@ def _slice_df_for_horizon(
     if horizon in days_map:
         cutoff = out["trade_date"].iloc[-1] - pd.Timedelta(days=days_map[horizon])
         sub = out[out["trade_date"] >= cutoff]
-        if len(sub) >= 10:
+        min_pts = 3 if horizon in ("5D", "1W") else 10
+        if len(sub) >= min_pts:
             return sub.reset_index(drop=True), horizon
 
     return out, "Full History"
@@ -463,3 +466,234 @@ def generate_three_month_forecast_chart_png(
         "filename": f"finsight_{asset_id.replace('asset_', '')}_3m_fo_outlook.png",
         "summary_text": f"3-Month F&O Outlook for {asset_name}: Best Pick {best_lbl} | {outlook.get('advice_line', '')}",
     }
+
+
+def generate_intraday_session_comparison_png(
+    asset_id: str,
+    asset_name: str,
+    currency: str,
+    intraday_df: pd.DataFrame,
+    daily_df: Optional[pd.DataFrame] = None,
+    live_info: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Generate an intraday Today vs. Yesterday comparison PNG aligned by time-of-day (HH:MM),
+    paired with a compact Session Summary comparison strip (Open, High, Low, Close/Last, Shift).
+    Falls back cleanly to a 5-session daily comparison when intraday ticks are absent.
+    """
+    has_intraday = False
+    t_df = pd.DataFrame()
+    y_df = pd.DataFrame()
+    t_lbl = "Today"
+    y_lbl = "Yesterday"
+
+    if intraday_df is not None and not intraday_df.empty and "trade_date" in intraday_df.columns:
+        idf = intraday_df.copy()
+        idf["trade_date"] = pd.to_datetime(idf["trade_date"])
+        idf = idf[idf["close"] > 0].sort_values("trade_date")
+        if not idf.empty:
+            idf["_sess_date"] = idf["trade_date"].dt.date
+            sess_dates = sorted(idf["_sess_date"].unique())
+            if len(sess_dates) >= 2:
+                y_date, t_date = sess_dates[-2], sess_dates[-1]
+                y_df = idf[idf["_sess_date"] == y_date].copy()
+                t_df = idf[idf["_sess_date"] == t_date].copy()
+                if len(t_df) >= 2 and len(y_df) >= 2:
+                    has_intraday = True
+                    t_lbl = f"{t_date.strftime('%b %d')} (Today)"
+                    y_lbl = f"{y_date.strftime('%b %d')} (Yesterday)"
+
+    fig = Figure(figsize=(10.4, 5.8), dpi=160, facecolor=BG_OUTER)
+    gs = fig.add_gridspec(2, 1, height_ratios=[2.5, 0.95], hspace=0.34)
+    ax = fig.add_subplot(gs[0])
+    ax_tbl = fig.add_subplot(gs[1])
+    _apply_dark_style(ax)
+    ax_tbl.set_facecolor(BG_OUTER)
+    ax_tbl.axis("off")
+
+    if has_intraday:
+        # Map both sessions onto a shared single reference calendar day so HH:MM overlays directly
+        for sub in (t_df, y_df):
+            sub["_tod"] = pd.to_datetime("2000-01-01 " + sub["trade_date"].dt.strftime("%H:%M:%S"))
+
+        t_close_px = float((live_info or {}).get("price") or t_df["close"].iloc[-1])
+        y_close_px = float(y_df["close"].iloc[-1])
+
+        ax.plot(t_df["_tod"], t_df["close"].astype(float), color="#F8FAFC", linewidth=2.2, label=f"{t_lbl}: {t_close_px:,.2f}")
+        ax.plot(y_df["_tod"], y_df["close"].astype(float), color="#818CF8", linewidth=1.9, label=f"{y_lbl}: {y_close_px:,.2f}")
+        ax.scatter([t_df["_tod"].iloc[-1]], [t_df["close"].iloc[-1]], color="#F8FAFC", s=34, zorder=5)
+        ax.scatter([y_df["_tod"].iloc[-1]], [y_df["close"].iloc[-1]], color="#818CF8", s=34, zorder=5)
+        ax.axhline(y_close_px, color="#64748B", linestyle=":", linewidth=1.0, alpha=0.75)
+
+        ax.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=5, maxticks=9))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+        ax.set_ylabel(f"Price ({currency})", color=TEXT_MUTED, fontsize=9)
+        ax.legend(loc="upper left", facecolor="#0B1120", edgecolor="#334155", labelcolor=TEXT_MAIN, fontsize=8.5, ncol=2)
+
+        t_o = float(t_df["open"].iloc[0]) if "open" in t_df.columns and pd.notnull(t_df["open"].iloc[0]) else float(t_df["close"].iloc[0])
+        t_h = float(t_df["high"].max()) if "high" in t_df.columns and t_df["high"].notna().any() else float(t_df["close"].max())
+        t_l = float(t_df["low"].min()) if "low" in t_df.columns and t_df["low"].notna().any() else float(t_df["close"].min())
+        y_o = float(y_df["open"].iloc[0]) if "open" in y_df.columns and pd.notnull(y_df["open"].iloc[0]) else float(y_df["close"].iloc[0])
+        y_h = float(y_df["high"].max()) if "high" in y_df.columns and y_df["high"].notna().any() else float(y_df["close"].max())
+        y_l = float(y_df["low"].min()) if "low" in y_df.columns and y_df["low"].notna().any() else float(y_df["close"].min())
+        diff_pts = t_close_px - y_close_px
+        diff_pct = ((t_close_px / y_close_px) - 1.0) * 100.0 if y_close_px > 0 else 0.0
+    elif daily_df is not None and not daily_df.empty and len(daily_df) >= 2:
+        dsub = daily_df.copy()
+        dsub["trade_date"] = pd.to_datetime(dsub["trade_date"])
+        dsub = dsub[dsub["close"] > 0].sort_values("trade_date").drop_duplicates("trade_date", keep="last").tail(5).reset_index(drop=True)
+        labels = [d.strftime("%b %d") for d in dsub["trade_date"]]
+        closes = dsub["close"].astype(float).tolist()
+        cols = ["#64748B"] * (len(closes) - 2) + ["#818CF8", "#10B981" if closes[-1] >= closes[-2] else "#F43F5E"]
+        bars = ax.bar(labels, closes, color=cols, width=0.52)
+        y_min, y_max = min(closes), max(closes)
+        pad = max(1e-6, (y_max - y_min) * 0.35)
+        ax.set_ylim(y_min - pad, y_max + pad)
+        for bar, val in zip(bars, closes):
+            ax.text(bar.get_x() + bar.get_width() / 2.0, val, f"{val:,.2f}", ha="center", va="bottom", color=TEXT_MAIN, fontsize=8.2)
+        ax.set_ylabel(f"Close ({currency})", color=TEXT_MUTED, fontsize=9)
+
+        y_row, t_row = dsub.iloc[-2], dsub.iloc[-1]
+        y_lbl = f"{y_row['trade_date'].strftime('%b %d')} (Yesterday)"
+        t_lbl = f"{t_row['trade_date'].strftime('%b %d')} (Today)"
+        t_o = float(t_row.get("open") or t_row["close"])
+        t_h = float(t_row.get("high") or t_row["close"])
+        t_l = float(t_row.get("low") or t_row["close"])
+        t_close_px = float((live_info or {}).get("price") or t_row["close"])
+        y_o = float(y_row.get("open") or y_row["close"])
+        y_h = float(y_row.get("high") or y_row["close"])
+        y_l = float(y_row.get("low") or y_row["close"])
+        y_close_px = float(y_row["close"])
+        diff_pts = t_close_px - y_close_px
+        diff_pct = ((t_close_px / y_close_px) - 1.0) * 100.0 if y_close_px > 0 else 0.0
+    else:
+        return None
+
+    # Clean OHLC Session Summary Grid inside ax_tbl
+    rows_txt = [
+        ("Session Metric", y_lbl, t_lbl, "Day-over-Day Shift"),
+        ("Open", f"{y_o:,.2f}", f"{t_o:,.2f}", f"{t_o - y_o:+,.2f}"),
+        ("Intraday High", f"{y_h:,.2f}", f"{t_h:,.2f}", f"{t_h - y_h:+,.2f}"),
+        ("Intraday Low", f"{y_l:,.2f}", f"{t_l:,.2f}", f"{t_l - y_l:+,.2f}"),
+        ("Close / Latest", f"{y_close_px:,.2f}", f"{t_close_px:,.2f}", f"{diff_pts:+,.2f} ({diff_pct:+.2f}%)"),
+    ]
+    xs = [0.02, 0.30, 0.56, 0.80]
+    for r_idx, row in enumerate(rows_txt):
+        y_pos = 0.88 - r_idx * 0.20
+        is_hdr = r_idx == 0
+        for c_idx, cell in enumerate(row):
+            col = "#94A3B8" if is_hdr else (
+                ("#34D399" if diff_pts >= 0 else "#F87171") if (c_idx == 3 and r_idx == 4) else "#E2E8F0"
+            )
+            ax_tbl.text(
+                xs[c_idx],
+                y_pos,
+                cell,
+                transform=ax_tbl.transAxes,
+                color=col,
+                fontsize=8.3 if is_hdr else 8.6,
+                fontweight="bold" if (is_hdr or c_idx == 3 and r_idx == 4) else "normal",
+            )
+
+    title_str = f"{asset_name} — Intraday Session Comparison ({t_lbl} vs {y_lbl})"
+    fig.suptitle(title_str, color=TEXT_MAIN, fontsize=12.0, fontweight="bold", x=0.06, ha="left", y=0.96)
+    mode_tag = "5m/15m Intraday Overlay (IST)" if has_intraday else "Daily Session Comparison"
+    ax.set_title(
+        f"{mode_tag}  |  Shift: {diff_pts:+,.2f} {currency} ({diff_pct:+.2f}%)",
+        color=TEXT_MUTED,
+        fontsize=9,
+        loc="left",
+        pad=8,
+    )
+    fig.text(0.97, 0.015, "FinSight AI • Verified Live Session & DuckDB Archive", color="#64748B", fontsize=7.5, ha="right")
+    fig.subplots_adjust(left=0.09, right=0.97, top=0.87, bottom=0.06)
+
+    return {
+        "bytes": _figure_to_png_bytes(fig),
+        "title": title_str,
+        "filename": f"finsight_{asset_id.replace('asset_', '')}_today_vs_yesterday.png",
+        "summary_text": (
+            f"{t_lbl} Close {t_close_px:,.2f} (O:{t_o:,.2f} H:{t_h:,.2f} L:{t_l:,.2f}) vs "
+            f"{y_lbl} Close {y_close_px:,.2f} (O:{y_o:,.2f} H:{y_h:,.2f} L:{y_l:,.2f}), "
+            f"Shift {diff_pts:+,.2f} ({diff_pct:+.2f}%)"
+        ),
+    }
+
+
+def render_declarative_chart_png(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Safely render a structured declarative chart JSON specification emitted by Gemini
+    (no dynamic code eval/exec) into a dark-theme OO Matplotlib PNG.
+    """
+    if not isinstance(spec, dict):
+        return None
+    chart_type = str(spec.get("chart_type", "bar")).lower().strip()
+    x_labels = [str(x) for x in (spec.get("x") or [])]
+    series = spec.get("series") or []
+    if not x_labels or not series:
+        return None
+
+    title_str = str(spec.get("title") or "FinSight AI Custom Visual")
+    subtitle_str = str(spec.get("subtitle") or "Generated from verified market context")
+    y_label = str(spec.get("y_label") or "")
+
+    fig = Figure(figsize=(10.2, 5.4), dpi=160, facecolor=BG_OUTER)
+    ax = fig.add_subplot(111)
+    _apply_dark_style(ax)
+
+    try:
+        x_idx = np.arange(len(x_labels), dtype=float)
+        if chart_type in ("bar", "grouped_bar"):
+            n_ser = max(1, min(4, len(series)))
+            bar_w = 0.72 / n_ser
+            for s_idx, s in enumerate(series[:4]):
+                vals = [float(v) for v in (s.get("values") or [])[:len(x_labels)]]
+                if len(vals) != len(x_labels):
+                    continue
+                offset = (s_idx - (n_ser - 1) / 2.0) * bar_w
+                col = PALETTE[s_idx % len(PALETTE)]
+                bars = ax.bar(x_idx + offset, vals, width=bar_w * 0.92, color=col, label=str(s.get("name", f"Series {s_idx+1}")))
+                for b, v in zip(bars, vals):
+                    va = "bottom" if v >= 0 else "top"
+                    ax.text(b.get_x() + b.get_width() / 2.0, v, f"{v:,.2f}", ha="center", va=va, color=TEXT_MAIN, fontsize=7.6)
+            ax.axhline(0.0, color="#475569", linewidth=0.8)
+            ax.set_xticks(x_idx)
+            ax.set_xticklabels(x_labels, color=TEXT_MUTED, fontsize=8.5)
+        elif chart_type == "scatter":
+            for s_idx, s in enumerate(series[:4]):
+                xs_v = [float(v) for v in (s.get("x_values") or x_idx)[:len(x_labels)]]
+                ys_v = [float(v) for v in (s.get("values") or [])[:len(xs_v)]]
+                if len(ys_v) != len(xs_v):
+                    continue
+                col = PALETTE[s_idx % len(PALETTE)]
+                ax.scatter(xs_v, ys_v, color=col, s=75, label=str(s.get("name", f"Group {s_idx+1}")))
+                for lx, ly, lbl in zip(xs_v, ys_v, x_labels):
+                    ax.annotate(lbl, (lx, ly), xytext=(4, 4), textcoords="offset points", color=TEXT_MAIN, fontsize=8.0)
+        else:  # line / multi-line
+            for s_idx, s in enumerate(series[:4]):
+                vals = [float(v) for v in (s.get("values") or [])[:len(x_labels)]]
+                if len(vals) != len(x_labels):
+                    continue
+                col = PALETTE[s_idx % len(PALETTE)]
+                ax.plot(x_idx, vals, color=col, linewidth=2.1, marker="o", markersize=4.5, label=str(s.get("name", f"Series {s_idx+1}")))
+            ax.set_xticks(x_idx)
+            ax.set_xticklabels(x_labels, color=TEXT_MUTED, fontsize=8.5)
+
+        if y_label:
+            ax.set_ylabel(y_label, color=TEXT_MUTED, fontsize=9)
+        if len(series) > 1 or any(s.get("name") for s in series):
+            ax.legend(loc="upper left", facecolor="#0B1120", edgecolor="#334155", labelcolor=TEXT_MAIN, fontsize=8.2)
+
+        fig.suptitle(title_str, color=TEXT_MAIN, fontsize=12.0, fontweight="bold", x=0.06, ha="left", y=0.96)
+        ax.set_title(subtitle_str, color=TEXT_MUTED, fontsize=8.8, loc="left", pad=8)
+        fig.text(0.97, 0.015, "FinSight AI • Custom Data Chart", color="#64748B", fontsize=7.5, ha="right")
+        fig.subplots_adjust(left=0.09, right=0.97, top=0.86, bottom=0.14)
+
+        return {
+            "bytes": _figure_to_png_bytes(fig),
+            "title": title_str,
+            "filename": "finsight_custom_chart.png",
+            "summary_text": f"{title_str}: {subtitle_str}",
+        }
+    except Exception:
+        return None

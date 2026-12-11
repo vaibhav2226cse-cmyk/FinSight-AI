@@ -7,26 +7,38 @@ without an external LLM key.
 """
 
 from typing import Dict, Any, List, Optional
+import json
 import os
+import re
 import logging
 from google import genai
 from google.genai import types
 
+from services.copilot_service.rag.chart_generator import (
+    generate_risk_scanner_chart_png,
+    render_declarative_chart_png,
+)
+
 logger = logging.getLogger("finsight.copilot")
 
-TRADING_FINANCE_SYSTEM_PROMPT = """You are FinSight AI Trading & Market Intelligence Copilot — an expert quantitative trading assistant trained on 30+ years of historical daily OHLCV candle bar data (1990–2026 across 19 global stock indexes, commodities, and cryptocurrencies), pre-trained ML models (Bi-LSTM Trend, GMM Market Regime, Isolation Forest Anomaly), live Critical Risk scoring, and practical financial markets expertise.
+TRADING_FINANCE_SYSTEM_PROMPT = """You are FinSight AI — an institutional-grade financial, trading, and markets AI assistant built on:
+- 30+ years of verified DuckDB daily OHLCV candles across 20 global Stock Indexes, Commodities, and Cryptocurrencies,
+- Pre-trained 5-horizon ML models (Bi-LSTM Trend, GMM Regime, Isolation Forest Anomaly, XGBoost Crisis Impact),
+- Live Page 1 Critical Risk scoring (0% = Best Opportunity / Lowest Risk -> 100% = Highest Danger) and intraday session bars.
 
-YOUR AUDIENCE:
-You assist an independent trader/investor who uses these insights to make informed investment decisions and place trades directly in their own demat or brokerage account. Speak clearly, practically, and directly — explain financial terms briefly when helpful.
-
-CORE RULES:
-1. DOMAIN SPECIALIZATION: Only answer questions related to trading, finance, investing, macroeconomics, technical/fundamental analysis, risk management, portfolio diversification, financial education, or the tracked markets and 30-year DB candle data. If asked an unrelated non-financial question, politely refuse and guide the user back to trading and market topics.
-2. STRICT DATA GROUNDING: Ground all numerical claims about tracked markets (Nifty 50, S&P 500, Gold, Bitcoin, etc.), historical returns, years, crises, RSI/MACD/Supertrend levels, and Critical Percentage directly in the verified context provided. Never invent prices, returns, or DB numbers not present in the context.
-3. CRITICAL PERCENTAGE SCALE: Always remember 0% = Highest Profit Opportunity (safest bullish alignment) and 100% = Highest Loss Risk (bear/crisis danger).
+COMMUNICATION STYLE (ChatGPT / Gemini / Claude Standard):
+1. NATURAL CONVERSATIONAL FLOW: Answer like an intelligent, fluent human-facing AI assistant — direct, clear, helpful, and natural. NEVER force rigid boilerplate headers like 'Market Intelligence' or 'Key Technical Takeaways' on every reply. Adapt your layout cleanly to what the user asked (short direct prose for simple questions, crisp markdown tables for day-over-day or multi-asset comparisons, step-by-step teaching for concepts, deep synthesis for macro/strategy).
+2. STRICT DATA FIDELITY: When citing prices, Today vs. Yesterday Open/High/Low/Close/Intraday checkpoints, returns, RSI/MACD/Supertrend levels, Critical %, or ML probabilities from the verified context below, state the EXACT numbers provided. Never say 'Est. Close' or guess '~' numbers when exact OHLCV values are provided in context.
+3. CRITICAL RISK SCALE & TRANSPARENCY:
    - 0–24%: STRONG INVEST | 25–39%: INVEST | 40–59%: WAIT / HOLD | 60–74%: DO NOT INVEST | 75–100%: STAY AWAY.
-4. RISK TRANSPARENCY: Present forecasts and backtest win rates strictly as historical probabilities — never guarantee profits. Highlight key support/Supertrend stop-loss levels, max drawdowns, and sensible position sizing when advising on entries/exits.
-5. ADAPTIVE FORMAT & LENGTH: Match your format and length strictly to the user's question. For simple greetings ('Hi', 'Hello') or 'what can you do?', reply warmly in 2–4 short sentences without dumping market tables. When the user specifies a format constraint (e.g. 'in a single line', 'one sentence', 'briefly', 'yes or no'), strictly follow that constraint without extra bullet sections. For detailed analytical questions, use crisp headings, bullets, or compact tables cleanly and cite sources (e.g. `[DuckDB: 30Y Candles]`, `[Live Critical Scorer]`, `[ML Engine: LSTM/GMM]`).
-6. 3-MONTH F&O OUTLOOK POLICY: When 1M / 2M / 3M outlook numbers are present for an eligible Buy/Hold non-crypto asset (Critical Risk <= 59%), directly answer which month (1M Near, 2M Next, or 3M Far expiry) has the strongest upside probability, expected move %, target range, and typical dip. NEVER fabricate or recommend 1M–3M long F&O forecasts for Cryptocurrencies or High-Risk (>59%) Withdraw/Short markets — explain clearly that FinSight disables 3M long F&O forecasts on Cryptos and Red Withdraw markets.
+   - Frame probabilities honestly — highlight Support/Supertrend stops, drawdowns, and risk management rather than guaranteeing gains.
+4. 3-MONTH F&O OUTLOOK POLICY: For eligible Buy/Hold non-crypto assets (Critical Risk <= 59%) when 1M/2M/3M data is present, explain which expiry window (1M Near, 2M Next, 3M Far) has the strongest modeled setup. Never invent 3M long F&O forecasts for Cryptocurrencies or High-Risk (> 59%) Withdraw markets.
+5. LIVE CONTEXT & VISUAL CHARTS:
+   - You have access to web/search context (when enabled) plus the verified local DB/live context below — blend real-world news/catalysts seamlessly with FinSight's quantitative metrics.
+   - If a verified chart PNG is already attached in context, refer to it naturally (it renders directly below your response — never say 'displayed above' and never say you cannot create charts/images).
+   - ONLY if the user explicitly asks for a custom comparison/bar/scatter/line chart AND no pre-built chart is attached yet, you may append ONE fenced ```chart_spec``` JSON block at the end:
+     {"chart_type": "grouped_bar|bar|line|scatter", "title": "...", "subtitle": "...", "y_label": "...", "x": ["..."], "series": [{"name": "...", "values": [1.2, 3.4]}]}
+     using strictly verified numbers from context.
 """
 
 # Backwards-compatible alias
@@ -34,11 +46,17 @@ FINANCIAL_SYSTEM_PROMPT = TRADING_FINANCE_SYSTEM_PROMPT
 
 DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview"
 FALLBACK_GEMINI_MODELS = (
+    "gemini-2.5-flash",
     "gemini-flash-lite-latest",
     "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-flash-latest",
 )
+IMAGE_GEN_MODELS = (
+    "gemini-2.5-flash-image",
+    "gemini-2.0-flash-preview-image-generation",
+)
+IMAGEN_MODELS = ("imagen-3.0-generate-002",)
 
 
 class GeminiCopilotClient:
@@ -107,88 +125,139 @@ class GeminiCopilotClient:
                 "mode": "DOMAIN_GUARDRAIL",
             }
 
-        history_block = ""
-        if chat_history:
-            recent_turns = [m for m in chat_history[-6:] if m.get("role") in ("user", "assistant")]
-            if recent_turns:
-                hist_lines = []
-                for m in recent_turns:
-                    role_lbl = "TRADER" if m["role"] == "user" else "FINSIGHT_AI"
-                    # Trim long assistant history cleanly
-                    txt = m.get("content", "")
-                    if len(txt) > 500:
-                        txt = txt[:500] + "..."
-                    hist_lines.append(f"{role_lbl}: {txt}")
-                history_block = "RECENT CONVERSATION CONTEXT:\n" + "\n".join(hist_lines) + "\n\n"
-
         routed = structured.get("routed", {})
         concise_requested = bool(routed.get("concise_requested"))
         format_hint = ""
         if intent == "GREETING":
             format_hint = (
                 "\n[STYLE INSTRUCTION: This is a greeting/general opener. Reply warmly and concisely "
-                "in 2-4 plain sentences; do NOT dump market tables unless asked.]"
+                "in 2-4 natural sentences without dumping market tables unless asked.]"
             )
         elif concise_requested:
             format_hint = (
                 "\n[STYLE INSTRUCTION: The user explicitly asked for a very short / single-line reply. "
-                "Answer directly in 1 crisp sentence with the key Critical Risk %, signal/action, and figure(s) — NO bullet lists or headings.]"
+                "Answer directly in 1 crisp sentence with the exact key figures — NO bullet lists or headings.]"
             )
 
-        chart_payload = structured.get("chart_payload") or {}
+        chart_payload = dict(structured.get("chart_payload") or {})
+        ai_image_used = False
+
+        # Handle general AI image generation requests via native Gemini Image/Imagen models when online
+        if routed.get("wants_image_gen") and not chart_payload.get("bytes") and self.client:
+            img_res = self._try_generate_ai_image(user_query)
+            if img_res and img_res.get("bytes"):
+                chart_payload = img_res
+                ai_image_used = True
+
         chart_hint = ""
         if chart_payload.get("bytes"):
+            if ai_image_used:
+                chart_hint = (
+                    f"\n[AI IMAGE GENERATED: A visual image ('{chart_payload.get('title', 'Generated Visual')}') "
+                    "is rendered directly below your reply. Acknowledge it naturally and NEVER say you cannot generate images.]"
+                )
+            else:
+                chart_hint = (
+                    f"\n[VERIFIED DATA CHART ATTACHED: '{chart_payload.get('title', 'Market Chart')}' "
+                    f"({chart_payload.get('summary_text', '')}) renders directly BELOW your response in the chat card. "
+                    "Reference its exact verified values naturally — NEVER claim 'displayed above' or that you cannot generate charts/images.]"
+                )
+        elif routed.get("wants_chart") and not ai_image_used:
             chart_hint = (
-                f"\n[VISUAL CHART ATTACHED: A verified chart PNG ('{chart_payload.get('title', 'Market Chart')}') "
-                f"computed directly from DuckDB/live data ({chart_payload.get('summary_text', '')}) IS rendered directly in the chat UI. "
-                "Reference its key figures and NEVER claim you cannot generate charts or images.]"
+                "\n[CUSTOM CHART OPTION: If a chart improves this answer, you may emit one fenced "
+                "```chart_spec``` JSON block using verified numbers from context.]"
             )
 
-        user_prompt = (
-            f"{history_block}"
-            f"TRADER QUESTION: {user_query}\n\n"
-            f"=== VERIFIED 30-YEAR DB, LIVE MARKET & ML CONTEXT ===\n"
+        current_turn_prompt = (
+            f"USER QUESTION: {user_query}\n\n"
+            f"=== VERIFIED DATA CONTEXT (30Y DUCKDB, LIVE SESSION OHLCV, CRITICAL RISK & ML) ===\n"
             f"{context_text}\n"
-            f"=====================================================\n\n"
-            f"Answer the trader's question clearly, accurately, and practically using the verified data above."
+            f"===================================================================================\n\n"
+            f"Respond naturally, directly, and accurately like a world-class AI assistant."
             f"{format_hint}{chart_hint}"
+        )
+
+        # Build true multi-turn conversation payload when history exists; fallback cleanly to string for single turn
+        contents_payload: Any = current_turn_prompt
+        if chat_history:
+            turns: List[Any] = []
+            for m in [x for x in chat_history[-6:] if x.get("role") in ("user", "assistant")]:
+                role_val = "user" if m["role"] == "user" else "model"
+                txt = (m.get("content") or "").strip()
+                if len(txt) > 900:
+                    txt = txt[:900] + "..."
+                if txt:
+                    turns.append(types.Content(role=role_val, parts=[types.Part.from_text(text=txt)]))
+            turns.append(types.Content(role="user", parts=[types.Part.from_text(text=current_turn_prompt)]))
+            contents_payload = turns
+
+        use_search_grounding = (
+            intent not in ("GREETING", "OFF_TOPIC")
+            and not concise_requested
+            and not ai_image_used
         )
 
         fallback_reason: Optional[str] = None
         if self.client:
             for candidate_model in self._candidate_models():
-                try:
-                    response = self.client.models.generate_content(
-                        model=candidate_model,
-                        contents=user_prompt,
-                        config=types.GenerateContentConfig(
-                            system_instruction=TRADING_FINANCE_SYSTEM_PROMPT,
-                            temperature=0.25,
-                        ),
-                    )
-                    answer_text = (response.text or "").strip()
-                    if answer_text:
-                        self.model_name = candidate_model
-                        self.last_error = None
-                        return {
-                            "answer": answer_text,
-                            "sources_cited": sources,
-                            "model_used": candidate_model,
-                            "mode": "GEMINI_ONLINE",
-                            "fallback_reason": None,
-                            "chart_bytes": chart_payload.get("bytes"),
-                            "chart_title": chart_payload.get("title"),
-                            "chart_filename": chart_payload.get("filename"),
+                for try_search in ([True, False] if use_search_grounding else [False]):
+                    try:
+                        cfg_kwargs: Dict[str, Any] = {
+                            "system_instruction": TRADING_FINANCE_SYSTEM_PROMPT,
+                            "temperature": 0.35,
                         }
-                except Exception as e:
-                    err_str = str(e)
-                    if "404" in err_str or "NOT_FOUND" in err_str:
-                        self._dead_models.add(candidate_model)
-                    fallback_reason = err_str
-                    self.last_error = err_str
-                    logger.warning(f"Gemini API call failed on {candidate_model}: {e}")
-                    if any(tok in err_str for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
-                        break
+                        if try_search:
+                            cfg_kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+
+                        response = self.client.models.generate_content(
+                            model=candidate_model,
+                            contents=contents_payload,
+                            config=types.GenerateContentConfig(**cfg_kwargs),
+                        )
+                        answer_text = (response.text or "").strip()
+                        if answer_text:
+                            if not chart_payload.get("bytes"):
+                                answer_text, custom_chart = self._extract_and_render_chart_spec(answer_text)
+                                if custom_chart:
+                                    chart_payload = custom_chart
+                            out_sources = list(sources)
+                            if try_search:
+                                out_sources.append("Google Search Grounding")
+                            self.model_name = candidate_model
+                            self.last_error = None
+                            return {
+                                "answer": answer_text,
+                                "sources_cited": list(dict.fromkeys(out_sources)),
+                                "model_used": candidate_model,
+                                "mode": "GEMINI_ONLINE",
+                                "fallback_reason": None,
+                                "chart_bytes": chart_payload.get("bytes"),
+                                "chart_title": chart_payload.get("title"),
+                                "chart_filename": chart_payload.get("filename"),
+                            }
+                    except Exception as e:
+                        err_str = str(e)
+                        # If Google Search tool rejected on this model/mock, retry immediately without tools
+                        if try_search and not any(tok in err_str for tok in ("401", "403", "404", "NOT_FOUND", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                            logger.debug(f"Retrying {candidate_model} without Google Search tool: {e}")
+                            continue
+                        if "404" in err_str or "NOT_FOUND" in err_str:
+                            self._dead_models.add(candidate_model)
+                        fallback_reason = err_str
+                        self.last_error = err_str
+                        logger.warning(f"Gemini API call failed on {candidate_model}: {e}")
+                        if any(tok in err_str for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                            break
+                if fallback_reason and any(tok in fallback_reason for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                    break
+
+        # If general image prompt fell back offline and no chart was pre-built, render live scanner chart cleanly
+        if (routed.get("wants_image_gen") or routed.get("wants_chart")) and not chart_payload.get("bytes"):
+            live_rankings = structured.get("live_rankings") or []
+            if live_rankings:
+                scanner = generate_risk_scanner_chart_png(live_rankings)
+                if scanner:
+                    structured = {**structured, "chart_payload": scanner}
 
         return self._local_trading_synthesis(
             user_query,
@@ -198,6 +267,83 @@ class GeminiCopilotClient:
             structured,
             fallback_reason=fallback_reason,
         )
+
+    def _try_generate_ai_image(self, prompt: str) -> Optional[Dict[str, Any]]:
+        """Attempt real AI image generation via Gemini image/Imagen models; return None smoothly if unavailable."""
+        if not self.client:
+            return None
+
+        for img_model in IMAGE_GEN_MODELS:
+            if img_model in self._dead_models:
+                continue
+            try:
+                resp = self.client.models.generate_content(
+                    model=img_model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(response_modalities=["TEXT", "IMAGE"]),
+                )
+                for cand in getattr(resp, "candidates", None) or []:
+                    content = getattr(cand, "content", None)
+                    for part in getattr(content, "parts", None) or []:
+                        inline = getattr(part, "inline_data", None)
+                        data = getattr(inline, "data", None) if inline else None
+                        if isinstance(data, (bytes, bytearray)) and len(data) > 100:
+                            return {
+                                "bytes": bytes(data),
+                                "title": f"AI Generated Visual ({img_model})",
+                                "filename": "finsight_ai_image.png",
+                                "summary_text": prompt[:120],
+                            }
+            except Exception as e:
+                err_s = str(e)
+                if "404" in err_s or "NOT_FOUND" in err_s:
+                    self._dead_models.add(img_model)
+                logger.debug(f"Image generation via {img_model} skipped: {e}")
+                if any(tok in err_s for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                    return None
+
+        for im_model in IMAGEN_MODELS:
+            if im_model in self._dead_models:
+                continue
+            try:
+                resp = self.client.models.generate_images(
+                    model=im_model,
+                    prompt=prompt,
+                    config=types.GenerateImagesConfig(number_of_images=1, output_mime_type="image/png"),
+                )
+                imgs = getattr(resp, "generated_images", None) or []
+                if imgs:
+                    img_obj = getattr(imgs[0], "image", None)
+                    img_bytes = getattr(img_obj, "image_bytes", None)
+                    if isinstance(img_bytes, (bytes, bytearray)) and len(img_bytes) > 100:
+                        return {
+                            "bytes": bytes(img_bytes),
+                            "title": f"AI Generated Image ({im_model})",
+                            "filename": "finsight_ai_image.png",
+                            "summary_text": prompt[:120],
+                        }
+            except Exception as e:
+                err_s = str(e)
+                if "404" in err_s or "NOT_FOUND" in err_s:
+                    self._dead_models.add(im_model)
+                logger.debug(f"Imagen generation via {im_model} skipped: {e}")
+                if any(tok in err_s for tok in ("401", "403", "API_KEY_INVALID", "PERMISSION_DENIED")):
+                    return None
+        return None
+
+    @staticmethod
+    def _extract_and_render_chart_spec(text: str) -> tuple[str, Optional[Dict[str, Any]]]:
+        """Parse an optional ```chart_spec``` JSON block emitted by Gemini and render it to PNG."""
+        match = re.search(r"```chart_spec\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
+        if not match:
+            return text, None
+        cleaned_text = (text[:match.start()] + text[match.end():]).strip()
+        try:
+            spec = json.loads(match.group(1))
+            rendered = render_declarative_chart_png(spec)
+            return cleaned_text, rendered
+        except Exception:
+            return cleaned_text, None
 
     def _local_trading_synthesis(
         self,
@@ -367,9 +513,25 @@ class GeminiCopilotClient:
 
         # 7. General / Live Market Status (Default)
         else:
-            lines.append("### 📊 Market Intelligence & 30-Year Quantitative Snapshot")
-            for a in assets:
-                lines.extend(self._format_asset_quick_metrics(a))
+            if routed.get("chart_horizon") == "INTRADAY_COMPARE" and assets:
+                lines.append("### 📊 Today vs. Yesterday Session Comparison")
+                for a in assets:
+                    sess = a.get("sessions")
+                    if sess and sess.get("yesterday"):
+                        td, yd = sess["today"], sess["yesterday"]
+                        lines.append(f"**{a['name']}** (`{a['currency']}`)")
+                        lines.append("| Metric | Yesterday ({yd_d}) | Today ({td_d}) | Shift |".format(yd_d=yd["date"], td_d=td["date"]))
+                        lines.append("| :--- | ---: | ---: | ---: |")
+                        lines.append(f"| Open | `{yd['open']:,.2f}` | `{td['open']:,.2f}` | `{td['open'] - yd['open']:+,.2f}` |")
+                        lines.append(f"| Intraday High | `{yd['high']:,.2f}` | `{td['high']:,.2f}` | `{td['high'] - yd['high']:+,.2f}` |")
+                        lines.append(f"| Intraday Low | `{yd['low']:,.2f}` | `{td['low']:,.2f}` | `{td['low'] - yd['low']:+,.2f}` |")
+                        lines.append(f"| Close / Latest | `{yd['close']:,.2f}` | `{td['close']:,.2f}` | `{sess['shift_pts']:+,.2f} ({sess['shift_pct']:+.2f}%)` |")
+                        lines.append("")
+                    lines.extend(self._format_asset_quick_metrics(a))
+            else:
+                lines.append("### 📊 Market Intelligence & 30-Year Quantitative Snapshot")
+                for a in assets:
+                    lines.extend(self._format_asset_quick_metrics(a))
             if crises:
                 cr = crises[0]
                 lines.append(f"**Reference Stress Event — {cr['name']} ({cr['start_date']}):**")
@@ -667,6 +829,14 @@ class GeminiCopilotClient:
             t5 = ml["trend_forecast"]["horizon_5d"]
             out.append(
                 f"- **AI Engine**: Regime `{ml['regime']}` | 5D Up Odds `{t5['prob_up']:.1%}` | Anomaly `{ml['anomaly_level']}`"
+            )
+        sess = a.get("sessions")
+        if sess and sess.get("yesterday"):
+            td, yd = sess["today"], sess["yesterday"]
+            out.append(
+                f"- **Today ({td['date']}) vs Yesterday ({yd['date']})**: "
+                f"Close `{td['close']:,.2f}` vs `{yd['close']:,.2f}` (`{sess['shift_pts']:+,.2f}` / `{sess['shift_pct']:+.2f}%`) | "
+                f"Today Range `{td['low']:,.2f} – {td['high']:,.2f}`"
             )
         mo = a.get("monthly_fo_outlook")
         if mo and mo.get("eligible"):
